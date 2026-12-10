@@ -1,0 +1,14 @@
+node_modules/
+dist/
+out/
+.env
+.env.*
+!.env.example
+Wardrobes/
+Outfits/
+*.outfit-backup
+*.log
+.npm-cache/
+Conflicts/
+Deleted/
+Outfit Designer.json

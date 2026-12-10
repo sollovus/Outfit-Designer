@@ -1,0 +1,107 @@
+import path from 'node:path';
+
+export const model = 'gpt-image-2.5-sunburst';
+const endpoint = 'https://api.openai.com/v1/images/edits';
+const hex = /^#[0-9a-f]{6}$/i;
+const mime = { '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
+const materialGuidance = 'Match the visible construction. For latex or rubber, render a smooth surface and glued or bonded seams only where the reference shows joins. Never invent stitches, thread, needle holes, topstitching, or fabric texture on latex or rubber.';
+
+export function buildPrompt(request) {
+  if (request?.kind === 'extract') {
+    return 'From the input product photo, isolate only the target wardrobe item (' +
+      request.name + ', category ' + request.category + '). Remove the person or mannequin completely, including visible skin, hair, hands, and any limbs inside openings. Remove the scene, background, and all unrelated clothes and accessories. Keep the item in the photographed view and preserve its silhouette, proportions, construction, surface finish, markings, and colors. Reconstruct only the garment where necessary to remove occlusions. Straighten and center the garment, and align features that are symmetrical in the reference. Return one fully visible garment with transparent space around it and through its open areas. No text, display stand, or shadow. ' + materialGuidance;
+  }
+
+  if (request?.kind !== 'edit' || typeof request.notes !== 'string' || request.notes.length > 8000 ||
+      (request.main !== null && !hex.test(request.main)) ||
+      (request.trim !== null && !hex.test(request.trim)) ||
+      (!request.main && !request.trim && !request.notes.trim() && !request.markup)) {
+    throw new Error('Choose a color or enter edit notes (up to 8,000 characters).');
+  }
+  const changes = [];
+  if (request.main) changes.push('Main color: ' + request.main.toUpperCase() +
+    '. Apply this as the base color of the main garment panels. Retain natural highlights and shadows.');
+  if (request.trim) changes.push('Trim color: ' + request.trim.toUpperCase() +
+    '. Recolor the existing trim, edge bands, piping, and binding to this color. Keep the trim distinct from the main panels and leave unrelated hardware unchanged.');
+  if (request.trim && !request.main) changes.push('This is a trim-only recolor. Keep the original main panel color. The new trim color must be visible in the result.');
+  if (request.notes.trim()) changes.push('Additional design instructions (Markdown):\n' + request.notes.trim());
+  if (request.markup) changes.push('Use the colored pen marks to locate the areas referred to in the notes. Match each named pen color to its marks. Remove all annotations from the final image.');
+  return [
+    'Edit the target wardrobe item (' + request.name + ', category ' + request.category + ') for a 2D outfit design.',
+    ...changes,
+    'Return the edited item alone as a centered transparent PNG. Remove any wearer, mannequin, scene, shadows, and unrelated garments.',
+    'Keep the reference view, proportions, materials, seams, closures, and construction, except where the requested edits change them.',
+    'Straighten and center the garment, and align features that are symmetrical in the reference. Use color changes that retain the original gloss and reflections.',
+    materialGuidance
+  ].join('\n\n');
+}
+
+export function buildFittingPrompt({ notes, hasBackground, mannequin, items }) {
+  if (typeof notes !== 'string' || notes.length > 8000) throw new Error('Use up to 8,000 characters for fitting instructions.');
+  return [
+    'Create one polished, photorealistic full-body fashion fitting preview in portrait orientation.',
+    'Reference 1 is the subject. Preserve their face and identity, hair, and recognizable proportions. ' +
+      (mannequin ? 'Keep the subject as a featureless fashion mannequin.' : 'Keep the same person throughout.'),
+    'Reference 2 is a wardrobe collage, provided as a garment reference only. Transfer the clothes and accessories onto the subject. ' +
+      'Preserve their exact main and trim colors, shapes, materials, visible construction, and intended layering. ' +
+      'Ignore any people, displays, or background visible in wardrobe photos. Fit the garments naturally to the subject’s anatomy.',
+    items ? 'Selected pieces: ' + items + '.' : '',
+    hasBackground ? 'Reference 3 is the selected location. Preserve its recognizable setting and integrate the subject with matching perspective, lighting, and ground contact.' :
+      'Use a simple studio background unless the scene direction describes a different location.',
+    'Default to an eye-level head-to-toe fashion photograph with both feet visible. No collage, text, labels, or extra people.',
+    notes.trim() ? 'Pose and scene direction: ' + notes.trim() : '',
+    materialGuidance
+  ].filter(Boolean).join('\n\n');
+}
+
+export async function requestImageEdit({
+  apiKey, image, filename, prompt, markup, references = [], background = 'transparent', size
+}, fetchImage = fetch) {
+  if (!apiKey) throw new Error('Connect an OpenAI API key first.');
+  const type = mime[path.extname(filename).toLowerCase()];
+  if (!type) throw new Error('OpenAI image editing needs a PNG, JPEG, or WebP photo.');
+  const form = new FormData();
+  form.set('model', model);
+  form.set(references.length ? 'image[]' : 'image', new Blob([image], { type }), filename);
+  for (const reference of references) {
+    const referenceType = mime[path.extname(reference.filename).toLowerCase()];
+    if (!referenceType) throw new Error('Fitting references must be PNG, JPEG, or WebP photos.');
+    form.append('image[]', new Blob([reference.image], { type: referenceType }), reference.filename);
+  }
+  if (markup) form.set('markup', new Blob([markup], { type: 'image/png' }), 'markup.png');
+  form.set('prompt', prompt);
+  form.set('background', background);
+  if (size) form.set('size', size);
+  form.set('output_format', 'png');
+  form.set('quality', 'medium');
+  form.set('n', '1');
+  let response;
+  try {
+    response = await fetchImage(endpoint, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + apiKey },
+      body: form, signal: AbortSignal.timeout(300_000)
+    });
+  } catch (error) {
+    if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+      throw new Error('The OpenAI image request timed out. Check the result and API usage before retrying.');
+    }
+    throw new Error('Could not reach the OpenAI API. Check your internet connection.');
+  }
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    if (response.status === 401) throw new Error('OpenAI rejected the API key. Connect a valid key and try again.');
+    if (response.status === 403 || response.status === 404) throw new Error('This API project could not access the image model. Check its model access and verification.');
+    if (response.status === 429 || payload?.error?.code === 'insufficient_quota') throw new Error('OpenAI reported a rate or quota limit. Check your API project usage and billing.');
+    if (response.status === 400) throw new Error('OpenAI could not process this image or edit request. Try a different product photo or review the edit notes.');
+    throw new Error('OpenAI image editing failed (HTTP ' + response.status + ').');
+  }
+  const encoded = payload?.data?.[0]?.b64_json;
+  if (typeof encoded !== 'string' || encoded.length > 35_000_000) {
+    throw new Error('OpenAI did not return a usable image.');
+  }
+  const bytes = Buffer.from(encoded, 'base64');
+  if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+    throw new Error('OpenAI did not return a PNG image.');
+  }
+  return bytes;
+}
