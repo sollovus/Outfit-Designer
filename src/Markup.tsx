@@ -7,8 +7,11 @@ const penColors = [
   ['Blue', '#1685ff'], ['Indigo', '#4240be'], ['Violet', '#c43dff']
 ] as const;
 
-export function Markup({ file, saved, draft, onChange }: {
+const hairColors = [['Front hair', '#ff2626'], ['Back hair', '#1685ff']] as const;
+
+export function Markup({ file, saved, draft, onChange, hair = false }: {
   file: string; saved?: string; draft?: Uint8Array<ArrayBuffer> | null;
+  hair?: boolean;
   onChange(markup: Uint8Array<ArrayBuffer> | null): void;
 }) {
   const overlay = useRef<HTMLCanvasElement>(null);
@@ -101,7 +104,7 @@ export function Markup({ file, saved, draft, onChange }: {
   return <section className="markup">
     {error ? <p role="status">{error}</p> : !preview ? <p>Loading source image…</p> : <>
       <div className="swatch-grid pen-colors" aria-label="Pen colors">
-        {penColors.map(([name, value]) => <button type="button" key={name} title={name}
+        {(hair ? hairColors : penColors).map(([name, value]) => <button type="button" key={name} title={name}
           aria-label={name + ' pen'} aria-pressed={pen === value}
           style={{ backgroundColor: value }} onClick={() => setPen(value)} />)}
       </div>

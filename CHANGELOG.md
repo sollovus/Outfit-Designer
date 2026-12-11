@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## 1.1.0
+
+- Added a prompt to generate new Fitting Room models, edit the selected model, and export the result as PNG.
+
+- Made fitting previews explicitly include face coverings from the outfit, with separate detail references for recognized masks and similar pieces.
+- Updated the goth model's hair to cover both ears.
+
+- Updated the goth fitting model with pointed black winged eyeliner and a softly curved nose.
+
+- Added a follow-up prompt to edit a selected fitting preview and save the result as a separate version.
+
+- Enlarged the drop area for reordering outfit layers and added a line showing where a layer will land.
+
+- Added AI separation of front and back hair from a single photo with red and blue pen marks.
+
+- Added front and back hair images on a single wardrobe item, independent canvas layers, and placement on either side of the outfit silhouette.
+
+- Added freeform corner resizing and Shift-constrained scaling, with width and height saved separately and reflected in PNG exports.
+
+- Added drag-to-lock and drag-to-unlock across multiple layer icons in one undoable gesture.
+
+- Added drag-box selection on the outfit canvas, with Shift to add layers to the current selection.
+
+- Added layer locks, horizontal mirroring, multi-layer transforms, canvas zoom, outfit notes, and keyboard undo.
+- Added a resizable image eraser, reusable store names, and inherited product links for new variants.
+
 - Preserved saved canvas proportions across app window sizes so saved layer scales no longer appear to reset. Fixed File → Exit and added an unsaved-work prompt.
 
 - Added virtual fitting previews with mannequin, goth, and uploaded model options, five portrait backgrounds, custom background upload, and pose and scene instructions.

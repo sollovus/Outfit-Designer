@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import type { DragEvent, PointerEvent } from 'react';
+import type { CSSProperties, DragEvent, PointerEvent } from 'react';
 import { createRoot } from 'react-dom/client';
-import { categories, desktop, emptySearch, itemCategories, matchesItem, missingItems, statuses } from './model';
-import type { Entry, Fitting, FittingRequest, ImageEdit, Item, Layer, Library, MarkupDraft, Outfit, Preferences, Silhouette, Variant } from './model';
+import { categories, desktop, emptySearch, hairPartName, itemCategories, matchesItem, missingItems, statuses } from './model';
+import type { Entry, Fitting, FittingRequest, HairPart, ImageEdit, Item, Layer, Library, MarkupDraft, Outfit, Preferences, Silhouette, Variant } from './model';
 import { imageOptions } from './cutout';
 import { Markup } from './Markup';
 import { Measurements } from './Measurements';
@@ -10,10 +10,33 @@ import { composePng, layerSizePercent, outfitArtboard, silhouetteInset, silhouet
 import { ColorPicker } from './ColorPicker';
 import { ItemSearch, WardrobeTree } from './ItemSearch';
 import { FittingRoom } from './FittingRoom';
+import { Eraser } from './Eraser';
+import { layerCenter, minScale, maxScale, transformLayers, verticalScale, wrapDegrees } from './layer-transforms';
 import './styles.css';
 
 type ItemDraft = { record: Item; markups: MarkupDraft; revision: string };
+type SelectionBox = { x: number; y: number; width: number; height: number };
+type Point = { x: number; y: number };
+type LockStroke = { pointer: number; original: Outfit; locked: boolean; last: Point; visited: Set<string> };
 const layerDragType = 'application/x-outfit-designer-layer';
+
+function crossesBox(from: Point, to: Point, box: DOMRect) {
+  let first = 0;
+  let last = 1;
+  for (const [start, end, min, max] of [[from.x, to.x, box.left, box.right], [from.y, to.y, box.top, box.bottom]]) {
+    const delta = end - start;
+    if (delta === 0) {
+      if (start < min || start > max) return false;
+      continue;
+    }
+    const near = (min - start) / delta;
+    const far = (max - start) / delta;
+    first = Math.max(first, Math.min(near, far));
+    last = Math.min(last, Math.max(near, far));
+    if (first > last) return false;
+  }
+  return true;
+}
 
 function Photo({ name, libraryRoot }: { name?: string; libraryRoot: string }) {
   const [source, setSource] = useState('');
@@ -43,7 +66,9 @@ function App() {
   const [outfit, setOutfit] = useState<Outfit | null>(null);
   const [revision, setRevision] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
-  const [layerId, setLayerId] = useState('');
+  const [selection, setSelection] = useState<string[]>([]);
+  const [selectionBox, setSelectionBox] = useState<SelectionBox | null>(null);
+  const [zoom, setZoom] = useState(100);
   const [picker, setPicker] = useState('');
   const [purchasedOnly, setPurchasedOnly] = useState(false);
   const [itemSearch, setItemSearch] = useState(emptySearch);
@@ -58,6 +83,8 @@ function App() {
   const [fitOutfitId, setFitOutfitId] = useState('');
   const running = useRef(false);
   const stage = useRef<HTMLDivElement>(null);
+  const boxDrag = useRef<{ pointer: number; x: number; y: number; extend: boolean } | null>(null);
+  const lockStroke = useRef<LockStroke | null>(null);
   const artboard = outfit && outfitArtboard(outfit);
   const artboardRatio = artboard ? artboard.width / artboard.height : 1;
   const hasUnsavedWork = dirty || Object.keys(drafts).length > 0 || busy;
@@ -66,10 +93,14 @@ function App() {
   const selected = library?.item.find(entry => entry.record.id === itemId);
   const draftKey = library?.root + '\u0000' + itemId;
   const selectedDraft = drafts[draftKey];
-  const layer = outfit?.layers.find(entry => entry.id === layerId);
+  const selectedLayers = outfit?.layers.filter(entry => !entry.locked && selection.includes(entry.id)) ?? [];
+  const layer = selectedLayers.find(entry => entry.id === selection.at(-1)) ?? selectedLayers.at(-1);
+  const layerId = layer?.id;
   const layerItem = items.find(item => item.id === layer?.itemId);
   const availableItems = items.filter(item => (!purchasedOnly || item.status === 'Purchased') &&
     matchesItem(item, itemSearch, items.find(base => base.id === item.variantOf)?.name));
+  const pickedItem = availableItems.find(item => item.id === picker);
+  const hasHairParts = Boolean(pickedItem?.hair?.front || pickedItem?.hair?.back);
   const categoryOptions = [...new Set([...categories, ...(library?.preferences.categories ?? []), ...items.flatMap(itemCategories)])].sort();
   const shoppingIds = library?.preferences.shopping ?? [];
   const shoppingItems = items.filter(item => shoppingIds.includes(item.id));
@@ -78,6 +109,8 @@ function App() {
   const usedIn = selected ? saved.filter(entry => entry.record.layers.some(layer => layer.itemId === selected.record.id)) : [];
   const activeOutfit = saved.find(entry => entry.record.id === outfit?.id);
   const swatches = library?.preferences.swatches ?? [];
+  const stores = [...new Set([...(library?.preferences.stores ?? []), ...items.map(item => item.store).filter(Boolean)])]
+    .sort((a, b) => a.localeCompare(b));
   const plans = missingItems(items, saved.filter(entry =>
     selectedPlans === null || selectedPlans.includes(entry.record.id)
   ).map(entry => entry.record));
@@ -123,6 +156,37 @@ function App() {
     return () => document.removeEventListener('paste', onPaste);
   });
 
+  useEffect(() => {
+    function onUndo(event: KeyboardEvent) {
+      if (tab !== 'Outfits' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
+          event.key.toLowerCase() !== 'z' || event.repeat || !undo.length ||
+          (event.target instanceof HTMLElement && (event.target.isContentEditable ||
+           event.target.matches('input:not([type="range"]), textarea')))) return;
+      event.preventDefault();
+      undoOutfit();
+    }
+    document.addEventListener('keydown', onUndo);
+    return () => document.removeEventListener('keydown', onUndo);
+  });
+
+  function setLayerId(id: string) {
+    setSelection(id ? [id] : []);
+  }
+
+  function selectLayer(layer: Layer, extend: boolean) {
+    if (layer.locked) return;
+    if (!extend) setLayerId(layer.id);
+    else setSelection(current => current.includes(layer.id) ? current.filter(id => id !== layer.id) : [...current, layer.id]);
+  }
+
+  function undoOutfit() {
+    if (busy || !outfit || !undo.length) return;
+    const previous = undo.at(-1)!;
+    setOutfit({ ...previous, fittings: outfit.fittings });
+    setUndo(undo.slice(0, -1));
+    setDirty(true);
+  }
+
   function openOutfit(entry?: Entry<Outfit>) {
     if (dirty && !window.confirm('Discard the current unsaved outfit changes?')) return false;
     setOutfit(entry?.record ?? { id: crypto.randomUUID(), name: 'Untitled outfit', layers: [] });
@@ -130,6 +194,7 @@ function App() {
     setDirty(false);
     setLayerId('');
     setUndo([]);
+    setZoom(100);
     return true;
   }
 
@@ -143,6 +208,7 @@ function App() {
       setItemId('');
       setLayerId('');
       setUndo([]);
+      setZoom(100);
       setDirty(false);
       setSelectedPlans(null);
       setFitOutfitId('');
@@ -159,6 +225,67 @@ function App() {
   function editLayer(change: Partial<Layer>) {
     if (!outfit || !layer) return;
     editOutfit({ ...outfit, layers: outfit.layers.map(entry => entry.id === layer.id ? { ...entry, ...change } : entry) });
+  }
+
+  function changeSelectionTransform(change: { scale?: number; degrees?: number }) {
+    if (!outfit || !artboard) return;
+    editOutfit({ ...outfit, layers: transformLayers(outfit.layers, selection, change, artboard) });
+  }
+
+  function toggleLock(target: Layer) {
+    if (!outfit) return;
+    editOutfit({ ...outfit, layers: outfit.layers.map(entry => entry.id === target.id ?
+      { ...entry, locked: !target.locked } : entry) });
+    if (!target.locked) setSelection(current => current.filter(id => id !== target.id));
+  }
+
+  function paintLocks(stroke: LockStroke, ids: string[]) {
+    const fresh = ids.filter(id => !stroke.visited.has(id));
+    if (!fresh.length) return;
+    fresh.forEach(id => stroke.visited.add(id));
+    setOutfit(current => current && {
+      ...current, layers: current.layers.map(layer => fresh.includes(layer.id) ? { ...layer, locked: stroke.locked } : layer)
+    });
+  }
+
+  function beginLockStroke(event: PointerEvent<HTMLDivElement>) {
+    if (!outfit || event.button !== 0) return;
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-lock-id]');
+    const layer = outfit.layers.find(entry => entry.id === button?.dataset.lockId);
+    if (!layer) return;
+    const stroke: LockStroke = {
+      pointer: event.pointerId, original: outfit, locked: !layer.locked,
+      last: { x: event.clientX, y: event.clientY }, visited: new Set()
+    };
+    lockStroke.current = stroke;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+    paintLocks(stroke, [layer.id]);
+  }
+
+  function extendLockStroke(event: PointerEvent<HTMLDivElement>) {
+    const stroke = lockStroke.current;
+    if (!stroke || stroke.pointer !== event.pointerId) return;
+    const next = { x: event.clientX, y: event.clientY };
+    const ids = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-lock-id]')]
+      .filter(button => crossesBox(stroke.last, next, button.getBoundingClientRect()))
+      .map(button => button.dataset.lockId!);
+    stroke.last = next;
+    paintLocks(stroke, ids);
+  }
+
+  function endLockStroke(event: PointerEvent<HTMLDivElement>, commit: boolean) {
+    const stroke = lockStroke.current;
+    if (!stroke || stroke.pointer !== event.pointerId) return;
+    if (commit) extendLockStroke(event);
+    lockStroke.current = null;
+    if (!commit) {
+      setOutfit(stroke.original);
+      return;
+    }
+    setUndo(history => [...history.slice(-39), stroke.original]);
+    if (stroke.locked) setSelection(current => current.filter(id => !stroke.visited.has(id)));
+    setDirty(true);
   }
 
   async function importImages(images: { name: string; bytes: Uint8Array<ArrayBuffer> }[]) {
@@ -204,6 +331,24 @@ function App() {
     setLibrary(current => current && { ...current, item: current.item.map(entry => entry.record.id === record.id ? result : entry) });
     discardItemDraft();
     setStatus('Item saved.');
+  }
+
+  async function saveErased(record: Item, expected: string, bytes: Uint8Array<ArrayBuffer>, markups: MarkupDraft) {
+    const file = await desktop.addImage(bytes);
+    await saveItem({ ...record, edits: [...(record.edits ?? []), { id: crypto.randomUUID(), kind: 'erase', file }] }, expected, markups);
+    setStatus('Erased copy saved as a new image version.');
+  }
+
+  async function uploadHairPart(record: Item, expected: string, part: HairPart, photo: File, markups: MarkupDraft) {
+    if (photo.size > 25 * 1024 * 1024) throw new Error('Hair images must be 25 MB or smaller.');
+    const file = await desktop.addImage(new Uint8Array(await photo.arrayBuffer()));
+    const id = crypto.randomUUID();
+    await saveItem({
+      ...record,
+      edits: [...(record.edits ?? []), { id, kind: 'hair', file }],
+      hair: { ...record.hair, [part]: 'edit:' + id }
+    }, expected, markups);
+    setStatus(hairPartName[part] + ' image saved to this wardrobe item.');
   }
 
   function discardItemDraft() {
@@ -267,7 +412,7 @@ function App() {
     const id = crypto.randomUUID();
     const result = await desktop.save('item', {
       id, name, variantOf: parentId, category: item.category, categories: itemCategories(item),
-      original, store: item.store, url: '', status: 'Wishlist', colors: variation.trim()
+      original, store: item.store || parent.store, url: item.url || parent.url, status: 'Wishlist', colors: variation.trim()
     }, null);
     if ('conflict' in result) throw new Error('The variant was preserved in Conflicts.');
     setLibrary(await desktop.load());
@@ -303,13 +448,10 @@ function App() {
     setStatus('Outfit saved.');
   }
 
-  async function generateFitting(entry: Entry<Outfit>, prepare: () => Promise<FittingRequest>) {
+  async function saveFittingPreview(entry: Entry<Outfit>, request: () => ReturnType<typeof desktop.generateFitting>) {
     let fitting: Fitting | undefined;
     await perform(async () => {
-      setStatus('Preparing outfit and references…');
-      const request = await prepare();
-      setStatus('OpenAI is generating the fitting preview…');
-      const result = await desktop.generateFitting(entry.record.id, entry.revision, request);
+      const result = await request();
       if ('conflict' in result) throw new Error('The outfit changed on disk. The fitting was preserved in Conflicts/' + result.conflict + '.');
       setLibrary(current => current && { ...current, outfit: current.outfit.map(entry =>
         entry.record.id === result.record.id ? result : entry) });
@@ -321,6 +463,22 @@ function App() {
       setStatus('Fitting preview saved.');
     });
     return fitting;
+  }
+
+  function generateFitting(entry: Entry<Outfit>, prepare: () => Promise<FittingRequest>) {
+    return saveFittingPreview(entry, async () => {
+      setStatus('Preparing outfit and references…');
+      const request = await prepare();
+      setStatus('OpenAI is generating the fitting preview…');
+      return desktop.generateFitting(entry.record.id, entry.revision, request);
+    });
+  }
+
+  function reviseFitting(entry: Entry<Outfit>, preview: Fitting, notes: string) {
+    return saveFittingPreview(entry, () => {
+      setStatus('OpenAI is editing the selected fitting preview…');
+      return desktop.reviseFitting(entry.record.id, entry.revision, preview.id, notes);
+    });
   }
 
   async function applyImageEdit(record: Item, expected: string, request: ImageEdit, markups: MarkupDraft) {
@@ -336,9 +494,35 @@ function App() {
     });
   }
 
+  async function splitHair(record: Item, expected: string, source: string, marks: Uint8Array<ArrayBuffer> | undefined, markups: MarkupDraft) {
+    if (!aiConnected) { setAiSettings(true); return; }
+    await perform(async () => {
+      setStatus('OpenAI is separating front and back hair…');
+      const result = await desktop.splitHair(record, expected, source, marks, markups);
+      if ('conflict' in result) throw new Error('The item changed during generation. The result was saved in Conflicts/' + result.conflict + '.');
+      setLibrary(current => current && { ...current, item: current.item.map(entry => entry.record.id === record.id ? result : entry) });
+      discardItemDraft();
+      setStatus('Front hair and back hair saved under this wardrobe item.');
+    });
+  }
+
   function addLayer() {
-    const item = availableItems.find(entry => entry.id === picker);
+    const item = pickedItem;
     if (!outfit || !item) return;
+    if (hasHairParts) {
+      const parts = (['back', 'front'] as const).flatMap(part => {
+        const variant = item.hair?.[part];
+        return variant ? [{
+          id: crypto.randomUUID(), itemId: item.id, variant, hairPart: part, behindSilhouette: part === 'back',
+          hidden: false, x: 50, y: 22, scale: 55, rotation: 0
+        }] satisfies Layer[] : [];
+      });
+      editOutfit({ ...outfit, layers: [
+        ...parts.filter(part => part.behindSilhouette), ...outfit.layers, ...parts.filter(part => !part.behindSilhouette)
+      ] });
+      setSelection(parts.map(part => part.id));
+      return;
+    }
     const next: Layer = {
       id: crypto.randomUUID(), itemId: item.id,
       variant: imageOptions(item).at(-1)!.value,
@@ -358,19 +542,30 @@ function App() {
     editOutfit({ ...outfit, layers });
   }
 
-  function dropLayer(event: DragEvent<HTMLElement>, target?: string) {
+  function layerDropIndex(list: HTMLElement, y: number) {
+    const rows = Array.from(list.children);
+    const next = rows.findIndex(row => {
+      const bounds = row.getBoundingClientRect();
+      return y < bounds.top + bounds.height / 2;
+    });
+    return next === -1 ? rows.length : next;
+  }
+
+  function dropLayer(event: DragEvent<HTMLElement>, reorderList = false) {
     if (!outfit || !stage.current) return;
     const id = event.dataTransfer.getData(layerDragType);
     const source = outfit.layers.find(entry => entry.id === id);
-    if (!source) return;
+    if (!source || source.locked) return;
     event.preventDefault();
     setLayerId(id);
-    if (target) {
-      if (target === id) return;
-      const display = [...outfit.layers].reverse().filter(entry => entry.id !== id);
-      const index = display.findIndex(entry => entry.id === target);
-      const box = event.currentTarget.getBoundingClientRect();
-      display.splice(index + (event.clientY > box.top + box.height / 2 ? 1 : 0), 0, source);
+    if (reorderList) {
+      const display = [...outfit.layers].reverse();
+      const from = display.findIndex(entry => entry.id === id);
+      const boundary = layerDropIndex(event.currentTarget, event.clientY);
+      const index = boundary > from ? boundary - 1 : boundary;
+      if (index === from) return;
+      display.splice(from, 1);
+      display.splice(index, 0, source);
       editOutfit({ ...outfit, layers: display.reverse() });
       return;
     }
@@ -388,54 +583,141 @@ function App() {
     }
   }
 
+  function showLayerDrop(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes(layerDragType)) return;
+    allowLayerDrop(event);
+    const list = event.currentTarget;
+    const index = layerDropIndex(list, event.clientY);
+    const bounds = list.getBoundingClientRect();
+    const y = list.children[index]?.getBoundingClientRect().top ?? list.lastElementChild?.getBoundingClientRect().bottom ?? bounds.top;
+    list.style.setProperty('--layer-drop-y', (y - bounds.top) + 'px');
+    list.classList.add('layer-drop-active');
+  }
+
+  function beginBoxSelection(event: PointerEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget || event.button !== 0 || event.pointerType === 'touch') return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    boxDrag.current = {
+      pointer: event.pointerId, x: event.clientX - bounds.left, y: event.clientY - bounds.top,
+      extend: event.shiftKey || event.ctrlKey || event.metaKey
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  }
+
+  function boxAt(event: PointerEvent<HTMLDivElement>, start: NonNullable<typeof boxDrag.current>) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = Math.max(0, Math.min(bounds.width, event.clientX - bounds.left));
+    const y = Math.max(0, Math.min(bounds.height, event.clientY - bounds.top));
+    return {
+      x: Math.min(start.x, x), y: Math.min(start.y, y), width: Math.abs(start.x - x), height: Math.abs(start.y - y)
+    };
+  }
+
+  function previewBoxSelection(event: PointerEvent<HTMLDivElement>) {
+    const start = boxDrag.current;
+    if (!start || start.pointer !== event.pointerId) return;
+    const box = boxAt(event, start);
+    setSelectionBox(box.width >= 4 || box.height >= 4 ? box : null);
+  }
+
+  function finishBoxSelection(event: PointerEvent<HTMLDivElement>, commit: boolean) {
+    const start = boxDrag.current;
+    if (!start || start.pointer !== event.pointerId) return;
+    boxDrag.current = null;
+    setSelectionBox(null);
+    if (!commit) return;
+    const box = boxAt(event, start);
+    if (box.width < 4 && box.height < 4) {
+      if (!start.extend) setSelection([]);
+      return;
+    }
+    const surface = event.currentTarget.getBoundingClientRect();
+    const left = surface.left + box.x;
+    const top = surface.top + box.y;
+    const ids = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[data-layer-id]:not(:disabled)')]
+      .filter(node => {
+        const layer = node.getBoundingClientRect();
+        return layer.left < left + box.width && layer.right > left &&
+          layer.top < top + box.height && layer.bottom > top;
+      }).map(node => node.dataset.layerId!);
+    setSelection(current => start.extend ? [...new Set([...current, ...ids])] : ids);
+  }
+
   function beginDrag(event: PointerEvent<HTMLButtonElement>, moving: Layer) {
-    if (!outfit || !stage.current || event.button !== 0) return;
-    const bounds = stage.current.getBoundingClientRect();
+    const surface = stage.current;
+    if (!outfit || !surface || event.button !== 0 || moving.locked) return;
+    const mode = (event.target as HTMLElement).dataset.handle;
+    if (!mode && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+      selectLayer(moving, true);
+      event.preventDefault();
+      return;
+    }
+    const ids = selection.includes(moving.id) ? selection : [moving.id];
+    if (ids !== selection) setSelection(ids);
+    const selected = outfit.layers.filter(entry => ids.includes(entry.id) && !entry.locked);
+    const center = layerCenter(selected);
+    const bounds = surface.getBoundingClientRect();
     const startX = event.clientX;
     const startY = event.clientY;
     const element = event.currentTarget;
-    const mode = (event.target as HTMLElement).dataset.handle;
-    const centerX = bounds.left + moving.x * bounds.width / 100;
-    const centerY = bounds.top + moving.y * bounds.height / 100;
+    const centerX = bounds.left + center.x * bounds.width / 100;
+    const centerY = bounds.top + center.y * bounds.height / 100;
     const startingDistance = Math.max(1, Math.hypot(startX - centerX, startY - centerY));
     const angle = (x: number, y: number) => Math.atan2(y - centerY, x - centerX) * 180 / Math.PI;
     const startingAngle = angle(startX, startY);
-    setLayerId(moving.id);
+    const axes = selected.length === 1 ? moving.rotation * Math.PI / 180 : 0;
+    function local(clientX: number, clientY: number) {
+      const x = clientX - centerX;
+      const y = clientY - centerY;
+      return { x: x * Math.cos(axes) + y * Math.sin(axes), y: y * Math.cos(axes) - x * Math.sin(axes) };
+    }
+    const start = local(startX, startY);
+    const original = outfit;
+    const drawn = new Map([...surface.querySelectorAll<HTMLButtonElement>('[data-layer-id]')].map(node => [node.dataset.layerId, node]));
+    let layers = original.layers;
     element.setPointerCapture(event.pointerId);
-    let x = moving.x;
-    let y = moving.y;
-    let scale = moving.scale;
-    let rotation = moving.rotation;
-    element.onpointermove = move => {
-      if (mode === 'scale') {
-        scale = Math.round(Math.max(10, Math.min(300, moving.scale *
-          Math.hypot(move.clientX - centerX, move.clientY - centerY) / startingDistance)));
-      } else if (mode === 'rotate') {
-        rotation = Math.round(((moving.rotation + angle(move.clientX, move.clientY) - startingAngle + 540) % 360) - 180);
-      } else {
-        x = Math.max(0, Math.min(100, moving.x + (move.clientX - startX) * 100 / bounds.width));
-        y = Math.max(0, Math.min(100, moving.y + (move.clientY - startY) * 100 / bounds.height));
+
+    function preview(layers: Layer[]) {
+      for (const layer of layers) {
+        if (!ids.includes(layer.id)) continue;
+        const node = drawn.get(layer.id);
+        if (!node) continue;
+        node.style.left = layer.x + '%';
+        node.style.top = layer.y + '%';
+        node.style.width = layerSizePercent(layer.scale) + '%';
+        node.style.height = layerSizePercent(verticalScale(layer)) + '%';
+        node.style.setProperty('--garment-scale-x', String(layer.scale / 100));
+        node.style.setProperty('--garment-scale-y', String(verticalScale(layer) / 100));
+        node.style.transform = 'translate(-50%, -50%) rotate(' + layer.rotation + 'deg)';
       }
-      element.style.left = x + '%';
-      element.style.top = y + '%';
-      element.style.width = element.style.height = layerSizePercent(scale) + '%';
-      element.style.transform = 'translate(-50%, -50%) rotate(' + rotation + 'deg)';
+    }
+
+    element.onpointermove = move => {
+      if (move.pointerId !== event.pointerId) return;
+      const point = local(move.clientX, move.clientY);
+      const radial = Math.hypot(point.x, point.y) / startingDistance;
+      const change = mode === 'scale' ? (move.shiftKey ? { scale: radial } : {
+        scaleX: Math.abs(start.x) > 2 ? point.x / start.x : radial,
+        scaleY: Math.abs(start.y) > 2 ? point.y / start.y : radial
+      }) :
+        mode === 'rotate' ? { degrees: angle(move.clientX, move.clientY) - startingAngle } :
+        { dx: (move.clientX - startX) * 100 / bounds.width, dy: (move.clientY - startY) * 100 / bounds.height };
+      layers = transformLayers(original.layers, ids, change, bounds);
+      preview(layers);
     };
+
     function finish(commit: boolean) {
       element.onpointermove = null;
       element.onpointerup = null;
       element.onpointercancel = null;
-      if (commit && (x !== moving.x || y !== moving.y || scale !== moving.scale || rotation !== moving.rotation)) {
-        editOutfit({ ...outfit!, layers: outfit!.layers.map(entry => entry.id === moving.id ? { ...moving, x, y, scale, rotation } : entry) });
-      } else {
-        element.style.left = moving.x + '%';
-        element.style.top = moving.y + '%';
-        element.style.width = element.style.height = layerSizePercent(moving.scale) + '%';
-        element.style.transform = 'translate(-50%, -50%) rotate(' + moving.rotation + 'deg)';
-      }
+      element.onlostpointercapture = null;
+      if (commit && layers !== original.layers) editOutfit({ ...original, layers });
+      else preview(original.layers);
     }
     element.onpointerup = () => finish(true);
     element.onpointercancel = () => finish(false);
+    element.onlostpointercapture = () => finish(false);
   }
 
   return <main>
@@ -485,8 +767,19 @@ function App() {
           }))}
           root={library.root} busy={busy}
           save={(record, markups) => void perform(() => saveItem(record, selectedDraft?.revision ?? selected.revision, markups))}
+          erase={(record, bytes, markups) => void perform(() => saveErased(record, selectedDraft?.revision ?? selected.revision, bytes, markups))}
+          uploadHair={(record, part, photo, markups) => void perform(() =>
+            uploadHairPart(record, selectedDraft?.revision ?? selected.revision, part, photo, markups))}
           edit={(record, request, markups) => void applyImageEdit(record, selectedDraft?.revision ?? selected.revision, request, markups)}
+          split={(record, source, marks, markups) =>
+            void splitHair(record, selectedDraft?.revision ?? selected.revision, source, marks, markups)}
           aiConnected={aiConnected} categoryOptions={categoryOptions} swatches={swatches} saveSwatch={saveSwatch}
+          stores={stores} addStore={store => void perform(async () => {
+            if (!stores.some(name => name.toLowerCase() === store.toLowerCase())) {
+              await savePreferences({ stores: [...(library.preferences.stores ?? []), store] });
+              setStatus('Store added.');
+            }
+          })}
           remove={() => {
             if (window.confirm('Move ' + selected.record.name + ' to Deleted?')) void perform(() => removeItem(selected));
           }}
@@ -509,31 +802,57 @@ function App() {
           {saved.map(entry => <button className={outfit?.id === entry.record.id ? 'row active' : 'row'} key={entry.record.id} onClick={() => openOutfit(entry)}>{entry.record.name}</button>)}
           {outfit && <>
             <h2>Layers</h2>
-            {[...outfit.layers].reverse().map(entry => <button className={'layer-row row' + (entry.id === layerId ? ' active' : '')}
-              key={entry.id} onClick={() => setLayerId(entry.id)} draggable
-              onDragStart={event => { event.dataTransfer.setData(layerDragType, entry.id); event.dataTransfer.effectAllowed = 'move'; }}
-              onDragOver={allowLayerDrop} onDrop={event => dropLayer(event, entry.id)}>
-              <span aria-hidden="true">⠿ </span>{items.find(item => item.id === entry.itemId)?.name ?? 'Missing wardrobe item'}{entry.hidden ? ' (hidden)' : ''}
-            </button>)}
+            <p className="muted layer-help">Drag a box or Shift-click to select. Drag over locks to change several.</p>
+            <div className="layer-list" onDragOver={showLayerDrop}
+              onDragLeave={event => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node)) event.currentTarget.classList.remove('layer-drop-active');
+              }}
+              onDrop={event => { event.currentTarget.classList.remove('layer-drop-active'); dropLayer(event, true); }}
+              onDragEnd={event => event.currentTarget.classList.remove('layer-drop-active')}
+              onPointerDown={beginLockStroke} onPointerMove={extendLockStroke}
+              onPointerUp={event => endLockStroke(event, true)} onPointerCancel={event => endLockStroke(event, false)}
+              onLostPointerCapture={event => endLockStroke(event, false)}>
+            {[...outfit.layers].reverse().map(entry => {
+              const itemName = items.find(item => item.id === entry.itemId)?.name ?? 'Missing wardrobe item';
+              const name = itemName + (entry.hairPart ? ' · ' + hairPartName[entry.hairPart] : '');
+              return <div className="layer-list-entry" key={entry.id}>
+                <button className={'layer-row row' + (!entry.locked && selection.includes(entry.id) ? ' active' : '')}
+                  title={entry.locked ? name + ' (locked)' : name} aria-pressed={!entry.locked && selection.includes(entry.id)}
+                  onClick={event => selectLayer(entry, event.shiftKey || event.ctrlKey || event.metaKey)}
+                  disabled={entry.locked} draggable={!entry.locked}
+                  onDragStart={event => { event.dataTransfer.setData(layerDragType, entry.id); event.dataTransfer.effectAllowed = 'move'; }}>
+                  <span aria-hidden="true">⠿ </span>{name}{entry.hidden ? ' (hidden)' : ''}
+                </button>
+                <button type="button" className="layer-lock" data-lock-id={entry.id} aria-label={(entry.locked ? 'Unlock ' : 'Lock ') + name}
+                  title={entry.locked ? 'Unlock layer' : 'Lock layer'}
+                  onClick={event => { if (event.detail === 0) toggleLock(entry); }}>{entry.locked ? '🔒' : '🔓'}</button>
+              </div>;
+            })}
+            </div>
           </>}
         </aside>
         {outfit ? <>
           <div className="composition">
             <div className="outfit-bar">
               <input aria-label="Outfit name" value={outfit.name} onChange={event => editOutfit({ ...outfit, name: event.target.value })} />
-              <button disabled={!undo.length} onClick={() => {
-                setOutfit({ ...undo.at(-1)!, fittings: outfit.fittings });
-                setUndo(undo.slice(0, -1)); setDirty(true);
-              }}>Undo</button>
+              <button disabled={!undo.length} onClick={undoOutfit}>Undo</button>
               <button className="primary" disabled={busy || !outfit.name.trim()} onClick={() => void perform(saveOutfit)}>
                 {dirty ? 'Save changes' : 'Save outfit'}
               </button>
             </div>
-            <div className="stage" ref={stage} style={{
+            <div className="zoom-controls" aria-label="Canvas zoom">
+              <button aria-label="Zoom out" disabled={zoom <= 25} onClick={() => setZoom(Math.max(25, zoom - 25))}>−</button>
+              <button title="Reset zoom" aria-label={'Reset zoom, currently ' + zoom + '%'} onClick={() => setZoom(100)}>{zoom}%</button>
+              <button aria-label="Zoom in" disabled={zoom >= 300} onClick={() => setZoom(Math.min(300, zoom + 25))}>+</button>
+            </div>
+            <div className="stage-viewport"><div className="stage" ref={stage} style={{
               aspectRatio: artboardRatio,
-              width: 'min(100%, calc(clamp(370px, 100vh - 215px, 950px) * ' + artboardRatio + '))'
+              width: 'calc(min(100%, clamp(370px, 100vh - 215px, 950px) * ' + artboardRatio + ') * ' + zoom / 100 + ')'
             }} onDragOver={allowLayerDrop} onDrop={event => dropLayer(event)}
-              onClick={event => { if (event.target === stage.current) setLayerId(''); }}>
+              onPointerDown={beginBoxSelection} onPointerMove={previewBoxSelection}
+              onPointerUp={event => finishBoxSelection(event, true)}
+              onPointerCancel={event => finishBoxSelection(event, false)}
+              onLostPointerCapture={event => finishBoxSelection(event, false)}>
               {outfit.silhouette && <div className="silhouette" aria-hidden="true" style={{
                 maskImage: 'url("' + silhouetteUrl(outfit.silhouette.shape) + '")',
                 backgroundColor: outfit.silhouette.color,
@@ -541,18 +860,34 @@ function App() {
               }} />}
               {outfit.layers.filter(entry => !entry.hidden).map(entry => {
                 const item = items.find(asset => asset.id === entry.itemId);
-                return <button key={entry.id} className={'garment' + (entry.id === layerId ? ' selected' : '')} aria-label={item?.name ?? 'Missing wardrobe item'}
-                  style={{ left: entry.x + '%', top: entry.y + '%', width: layerSizePercent(entry.scale) + '%', height: layerSizePercent(entry.scale) + '%', transform: 'translate(-50%, -50%) rotate(' + entry.rotation + 'deg)' }}
-                  onPointerDown={event => beginDrag(event, entry)} onClick={() => setLayerId(entry.id)}>
-                  <Photo name={item && (imageOptions(item).find(option => option.value === entry.variant)?.file ?? item.original)} libraryRoot={library.root} />
+                const name = item?.name ?? 'Missing wardrobe item';
+                return <button key={entry.id} className={'garment' + (!entry.locked && selection.includes(entry.id) ? ' selected' : '') +
+                  (entry.mirrored ? ' mirrored' : '') + (outfit.silhouette && entry.behindSilhouette ? ' behind-silhouette' : '')}
+                  aria-label={name + (entry.hairPart ? ' · ' + hairPartName[entry.hairPart] : '')}
+                  data-layer-id={entry.id} disabled={entry.locked}
+                  style={{
+                    left: entry.x + '%', top: entry.y + '%', width: layerSizePercent(entry.scale) + '%',
+                    height: layerSizePercent(verticalScale(entry)) + '%',
+                    transform: 'translate(-50%, -50%) rotate(' + entry.rotation + 'deg)',
+                    '--garment-scale-x': entry.scale / 100, '--garment-scale-y': verticalScale(entry) / 100
+                  } as CSSProperties}
+                  onPointerDown={event => beginDrag(event, entry)} onClick={event => {
+                    if (event.detail === 0) selectLayer(entry, event.shiftKey || event.ctrlKey || event.metaKey);
+                  }}>
+                  <span className="garment-art"><Photo name={item && (imageOptions(item).find(option => option.value === entry.variant)?.file ?? item.original)} libraryRoot={library.root} /></span>
                   {entry.id === layerId && <>
-                    <span className="transform-handle scale-handle" data-handle="scale" title="Drag to resize" />
+                    <span className="transform-handle scale-handle" data-handle="scale" title="Drag to stretch. Hold Shift to keep proportions." />
                     <span className="transform-handle rotate-handle" data-handle="rotate" title="Drag to rotate">↻</span>
                   </>}
                 </button>;
               })}
               {!outfit.layers.length && <p className="stage-empty">Add an item from your wardrobe.</p>}
-            </div>
+              {selectionBox && <div className="selection-box" aria-hidden="true" style={{
+                left: selectionBox.x, top: selectionBox.y, width: selectionBox.width, height: selectionBox.height
+              }} />}
+            </div></div>
+            <label className="outfit-notes">Outfit notes<textarea rows={4} maxLength={50000} value={outfit.notes ?? ''}
+              onChange={event => editOutfit({ ...outfit, notes: event.target.value })} /></label>
             <div className="canvas-footer"><button disabled={busy} onClick={() => void perform(async () => {
               const size = outfitArtboard(outfit);
               const bytes = await composePng(outfit, items, size.width, size.height);
@@ -585,15 +920,27 @@ function App() {
             <label>Wardrobe item<select value={availableItems.some(item => item.id === picker) ? picker : ''} onChange={event => setPicker(event.target.value)}>
               <option value="">Choose item</option>{availableItems.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select></label>
-            <button className="full" disabled={!availableItems.some(item => item.id === picker)} onClick={addLayer}>Add layer</button>
+            <button className="full" disabled={!pickedItem} onClick={addLayer}>{hasHairParts ? 'Add hair layers' : 'Add layer'}</button>
             {layer && <div className="properties">
-              <h2>Layer settings</h2>
-              {layerItem && <button className="full" onClick={() => { setItemId(layerItem.id); setTab('Wardrobe'); }}>Edit garment with AI</button>}
+              <h2>{selectedLayers.length > 1 ? selectedLayers.length + ' layers selected' : layer.hairPart ? hairPartName[layer.hairPart] : 'Layer settings'}</h2>
+              {selectedLayers.length === 1 && layerItem && <><button className="full" onClick={() => { setItemId(layerItem.id); setTab('Wardrobe'); }}>Edit garment with AI</button>
               <label>Image<select value={layer.variant} onChange={event => editLayer({ variant: event.target.value as Variant })}>
                 {layerItem && imageOptions(layerItem).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-              </select></label>
-              <label>Scale · {layer.scale}%<input type="range" min="10" max="300" value={layer.scale} onChange={event => editLayer({ scale: Number(event.target.value) })} /></label>
-              <label>Rotation · {layer.rotation}°<input type="range" min="-180" max="180" value={layer.rotation} onChange={event => editLayer({ rotation: Number(event.target.value) })} /></label>
+              </select></label></>}
+              <label>{selectedLayers.length > 1 ? 'Group scale' : 'Scale'} · {Math.round(layer.scale)}%
+                {verticalScale(layer) !== layer.scale && ' × ' + Math.round(verticalScale(layer)) + '%'}<input type="range" min={minScale} max={maxScale} value={layer.scale}
+                onChange={event => changeSelectionTransform({ scale: Number(event.target.value) / layer.scale })} /></label>
+              <label>{selectedLayers.length > 1 ? 'Group rotation' : 'Rotation'} · {Math.round(layer.rotation)}°<input type="range" min="-180" max="180" value={layer.rotation}
+                onChange={event => changeSelectionTransform({ degrees: wrapDegrees(Number(event.target.value) - layer.rotation) })} /></label>
+              <button className="full" onClick={() => {
+                const mirrored = !selectedLayers.every(entry => entry.mirrored);
+                editOutfit({ ...outfit, layers: outfit.layers.map(entry => !entry.locked && selection.includes(entry.id) ? { ...entry, mirrored } : entry) });
+              }}>{selectedLayers.every(entry => entry.mirrored) ? 'Unmirror horizontally' : 'Mirror horizontally'}</button>
+              {selectedLayers.length === 1 && <>
+              {layer.hairPart && <label>Silhouette placement<select value={layer.behindSilhouette ? 'behind' : 'in-front'}
+                onChange={event => editLayer({ behindSilhouette: event.target.value === 'behind' })}>
+                <option value="behind">Behind silhouette</option><option value="in-front">In front of silhouette</option>
+              </select></label>}
               <div className="actions"><button onClick={() => reorder(1)}>Forward</button><button onClick={() => reorder(-1)}>Back</button></div>
               <button className="full" onClick={() => editLayer({ hidden: !layer.hidden })}>{layer.hidden ? 'Show layer' : 'Hide layer'}</button>
               <button className="full" onClick={() => {
@@ -603,6 +950,7 @@ function App() {
               <button className="full" onClick={() => {
                 editOutfit({ ...outfit, layers: outfit.layers.filter(entry => entry.id !== layer.id) }); setLayerId('');
               }}>Remove layer</button>
+              </>}
             </div>}
           </aside>
         </> : <div className="panel"><p className="muted">Create or open an outfit.</p></div>}
@@ -610,7 +958,7 @@ function App() {
       <div hidden={tab !== 'Fitting room'}>
         <FittingRoom key={library.root} outfits={saved} items={items} preferredId={fitOutfitId}
           active={tab === 'Fitting room'} busy={busy} aiConnected={aiConnected}
-          connect={() => setAiSettings(true)} generate={generateFitting} run={perform} />
+          connect={() => setAiSettings(true)} generate={generateFitting} revise={reviseFitting} run={perform} />
       </div>
       {tab === 'Purchase planner' && <section className="workspace wardrobe" inert={busy}>
         <aside className="panel"><h2>Include saved outfits</h2>
@@ -672,11 +1020,15 @@ function ProductLink({ item, open }: { item: Item; open(url: string): void }) {
   }}>Open product</a>;
 }
 
-function ItemEditor({ entry, draft: working, change, root, busy, save, edit, aiConnected, categoryOptions, swatches, addCategory, saveSwatch, createVariant, remove }: {
+function ItemEditor({ entry, draft: working, change, root, busy, save, erase, uploadHair, edit, split, aiConnected, categoryOptions, swatches, addCategory, saveSwatch, stores, addStore, createVariant, remove }: {
   entry: Entry<Item>; root: string; busy: boolean; save(record: Item, markups: MarkupDraft): void;
+  erase(record: Item, bytes: Uint8Array<ArrayBuffer>, markups: MarkupDraft): void;
+  uploadHair(record: Item, part: HairPart, photo: File, markups: MarkupDraft): void;
   draft: ItemDraft; change(transform: (draft: ItemDraft) => ItemDraft): void;
   edit(record: Item, request: ImageEdit, markups: MarkupDraft): void; aiConnected: boolean;
+  split(record: Item, source: string, marks: Uint8Array<ArrayBuffer> | undefined, markups: MarkupDraft): void;
   categoryOptions: string[]; swatches: string[]; addCategory(category: string): void; saveSwatch(color: string): void;
+  stores: string[]; addStore(store: string): void;
   createVariant(record: Item, name: string, original: string): void; remove(): void;
 }) {
   const { record: draft, markups } = working;
@@ -685,6 +1037,13 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, edit, aiC
   const source = options.find(option => option.value === version) ?? options[0];
   const settings = draft.editSettings ?? { main: null, trim: null, notes: '' };
   const [annotating, setAnnotating] = useState(false);
+  const [erasing, setErasing] = useState(false);
+  const [splitting, setSplitting] = useState(false);
+  const [hairDrafts, setHairDrafts] = useState<MarkupDraft>({});
+  const hairMarks = hairDrafts[source.file];
+  const savedHairMarks = draft.hairSplitMarkup?.source === source.file ? draft.hairSplitMarkup.file : undefined;
+  const hasHairMarks = hairMarks === undefined ? Boolean(savedHairMarks) : Boolean(hairMarks);
+  const [storeName, setStoreName] = useState('');
   const [category, setCategory] = useState('');
   const [variantName, setVariantName] = useState('');
   const request: ImageEdit = { kind: 'edit', source: source.file, ...settings, markup: markups[source.file] };
@@ -702,6 +1061,9 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, edit, aiC
   useEffect(() => {
     setVersion(imageOptions(entry.record).at(-1)!.value);
     setAnnotating(false);
+    setErasing(false);
+    setSplitting(false);
+    setHairDrafts({});
   }, [entry.revision]);
   return <div className="item-details">
     <div><div className="item-photo"><Photo name={source.file} libraryRoot={root} /></div>
@@ -710,7 +1072,23 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, edit, aiC
       }}>
         {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select></label>
-      <button type="button" onClick={() => setAnnotating(!annotating)}>{annotating ? 'Close pen notes' : 'Draw pen notes'}</button>
+      <div className="actions">
+        <button type="button" onClick={() => { setAnnotating(!annotating); setErasing(false); setSplitting(false); }}>{annotating ? 'Close pen notes' : 'Draw pen notes'}</button>
+        <button type="button" onClick={() => { setErasing(!erasing); setAnnotating(false); setSplitting(false); }} aria-expanded={erasing}>Eraser brush</button>
+        {(itemCategories(draft).includes('Hair') || draft.hair) && <button type="button"
+          aria-expanded={splitting} onClick={() => { setSplitting(!splitting); setAnnotating(false); setErasing(false); }}>
+          Split hair with AI
+        </button>}
+      </div>
+      {splitting && <section>
+        <p>Draw over the front hair in red and the back hair in blue. Mark both sections on the same photo.</p>
+        <Markup key={'hair:' + source.file} file={source.file} saved={savedHairMarks} hair
+          draft={hairMarks} onChange={marks => setHairDrafts(previous => ({ ...previous, [source.file]: marks }))} />
+        <button type="button" disabled={busy || !hasHairMarks || !draft.name.trim()}
+          onClick={() => split(draft, source.file, hairMarks ?? undefined, markups)}>Generate front and back</button>
+      </section>}
+      {erasing && <Eraser key={source.file} file={source.file} busy={busy} close={() => setErasing(false)}
+        save={bytes => erase(draft, bytes, markups)} />}
       {annotating && <Markup key={source.file} file={source.file} saved={draft.markups?.[source.file]}
         draft={markups[source.file]} onChange={markup => change(previous => ({
           ...previous, markups: { ...previous.markups, [source.file]: markup }
@@ -743,7 +1121,39 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, edit, aiC
         }}>Add category</button></div>
       <label>Status<select value={draft.status} onChange={event => update('status', event.target.value as Item['status'])}>
         {statuses.map(value => <option key={value}>{value}</option>)}</select></label>
-      <label>Store<input value={draft.store} onChange={event => update('store', event.target.value)} /></label>
+      {(itemCategories(draft).some(category => category.toLowerCase() === 'hair') || draft.hair) && <fieldset className="hair-parts">
+        <legend>Hair layers</legend>
+        <p className="muted">Choose a saved image version for each part, or upload the parts separately. Use the Eraser brush to make two copies from one source image.</p>
+        {(['front', 'back'] as const).map(part => <div key={part}>
+          <label>{hairPartName[part]}<select value={draft.hair?.[part] ?? ''} onChange={event => {
+            const value = event.target.value;
+            change(previous => {
+              const hair = { ...previous.record.hair };
+              if (value) hair[part] = value as Variant;
+              else delete hair[part];
+              return { ...previous, record: { ...previous.record, hair: Object.keys(hair).length ? hair : undefined } };
+            });
+          }}><option value="">Choose image version</option>{options.map(option =>
+            <option value={option.value} key={option.value}>{option.label}</option>
+          )}</select></label>
+          <label>Upload {hairPartName[part].toLowerCase()}<input type="file" accept="image/png,image/jpeg,image/webp"
+            onChange={event => {
+              const photo = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (photo) uploadHair(draft, part, photo, markups);
+            }} /></label>
+        </div>)}
+      </fieldset>}
+      <label>Store<select value={draft.store} onChange={event => update('store', event.target.value)}>
+        <option value="">No store</option>{[...new Set([...stores, ...(draft.store ? [draft.store] : [])])].map(name => <option key={name}>{name}</option>)}
+      </select></label>
+      <div className="inline-field"><input aria-label="New store name" placeholder="New store name" maxLength={120}
+        value={storeName} onChange={event => setStoreName(event.target.value)} />
+        <button type="button" disabled={!storeName.trim()} onClick={() => {
+          const name = stores.find(name => name.toLowerCase() === storeName.trim().toLowerCase()) ?? storeName.trim();
+          update('store',name); addStore(name); setStoreName('');
+        }}>Add store</button>
+      </div>
       <label>Colors<input value={draft.colors ?? ''} maxLength={240} placeholder="Black, red trim"
         onChange={event => update('colors', event.target.value)} /></label>
       <label>Product link<input type="url" value={draft.url} onChange={event => update('url', event.target.value)} /></label>

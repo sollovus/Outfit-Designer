@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as store from './store.mjs';
-import { buildFittingPrompt, buildPrompt, requestImageEdit } from './image-edits.mjs';
+import { buildFittingPrompt, buildHairSplitPrompt, buildPrompt, requestImageEdit, requestModelImage } from './image-edits.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 let window;
@@ -187,6 +187,84 @@ handle('editImage', async (record, revision, request, drafts) => {
   return store.saveRecord(root, 'item', { ...updated, edits: [...(saved.edits ?? []), edit] }, revision);
 });
 
+handle('splitHair', async (record, revision, source, markup, drafts) => {
+  if (!sessionApiKey) throw new Error('Connect an OpenAI API key first.');
+  const library = await store.openLibrary(root);
+  const current = library.item.find(entry => entry.record.id === record.id);
+  if (!current || current.revision !== revision) throw new Error('This item changed on disk. Refresh before splitting its hair.');
+  const saved = current.record;
+  if (![saved.original, saved.cutout, ...(saved.edits ?? []).map(edit => edit.file)].includes(source)) {
+    throw new Error('Choose an image from this wardrobe item.');
+  }
+  const original = await store.readImage(root, source);
+  const existing = saved.hairSplitMarkup?.source === source ? saved.hairSplitMarkup.file : undefined;
+  const marks = markup ?? (existing ? await store.readImage(root, existing) : undefined);
+  if (!(marks instanceof Uint8Array) || marks.byteLength > 20 * 1024 * 1024) {
+    throw new Error('Mark front hair in red and back hair in blue before generating.');
+  }
+  const overlay = nativeImage.createFromBuffer(Buffer.from(marks));
+  const { width, height } = nativeImage.createFromBuffer(original).getSize();
+  const overlaySize = overlay.getSize();
+  if (overlay.isEmpty() || width !== overlaySize.width || height !== overlaySize.height) {
+    throw new Error('Hair highlights must match the source image dimensions.');
+  }
+  const colors = overlay.toBitmap();
+  let red = false;
+  let blue = false;
+  for (let i = 0; i < colors.length && !(red && blue); i += 4) {
+    if (colors[i + 3] < 200) continue;
+    red ||= colors[i + 2] > 200 && colors[i] < 110 && colors[i + 1] < 110;
+    blue ||= colors[i] > 200 && colors[i + 2] < 110;
+  }
+  if (!red || !blue) throw new Error('Draw both red front-hair marks and blue back-hair marks. No request was sent.');
+
+  const png = await requestImageEdit({
+    apiKey: sessionApiKey, image: original, filename: source, markup: marks,
+    prompt: buildHairSplitPrompt(record.name, record.editSettings?.notes ?? ''), size: '1536x1024'
+  });
+  const sheet = nativeImage.createFromBuffer(png);
+  const dimensions = sheet.getSize();
+  if (dimensions.width !== 1536 || dimensions.height !== 1024) throw new Error('OpenAI did not return the expected hair sheet size.');
+  const parts = [0, 768].map(x => sheet.crop({ x, y: 0, width: 768, height: 1024 }));
+  const hasCutout = image => {
+    const pixels = image.toBitmap();
+    let visible = 0;
+    let clear = 0;
+    for (let i = 3; i < pixels.length; i += 4) {
+      if (pixels[i] >= 160) visible++;
+      if (pixels[i] === 0) clear++;
+    }
+    return visible >= 64 && clear >= 64;
+  };
+  if (!parts.every(hasCutout)) throw new Error('The result did not contain two separate transparent hair layers. No images were added.');
+  const sheetPixels = sheet.toBitmap();
+  for (let y = 0; y < 1024; y++) {
+    if (sheetPixels[(y * 1536 + 767) * 4 + 3] > 0 || sheetPixels[(y * 1536 + 768) * 4 + 3] > 0) {
+      throw new Error('The generated front and back hair overlap the middle divider. No images were added.');
+    }
+  }
+  const edits = [];
+  for (const part of parts) edits.push({ id: randomUUID(), kind: 'hair', file: await store.addImage(root, part.toPNG()) });
+  const annotation = markup ? await store.addImage(root, markup) : existing;
+  const updated = await saveMarkups(record, drafts);
+  return store.saveRecord(root, 'item', {
+    ...updated,
+    edits: [...(saved.edits ?? []), ...edits],
+    hair: { front: 'edit:' + edits[0].id, back: 'edit:' + edits[1].id },
+    hairSplitMarkup: { source, file: annotation }
+  }, revision);
+});
+
+handle('createFittingModel', async (notes, image) => {
+  if (image !== undefined && (!(image instanceof Uint8Array) || !image.byteLength || image.byteLength > 25 * 1024 * 1024 ||
+      nativeImage.createFromBuffer(Buffer.from(image)).isEmpty())) {
+    throw new Error('Choose a readable model image smaller than 25 MB.');
+  }
+  const png = await requestModelImage({ apiKey: sessionApiKey, notes, image });
+  if (nativeImage.createFromBuffer(png).isEmpty()) throw new Error('OpenAI returned an unreadable model image.');
+  return new Uint8Array(png);
+});
+
 handle('generateFitting', async (id, revision, request) => {
   if (!sessionApiKey) throw new Error('Connect an OpenAI API key first.');
   const { model, background, notes, outfitImage, modelImage, backgroundImage } = request;
@@ -207,9 +285,31 @@ handle('generateFitting', async (id, revision, request) => {
   if (entry.revision !== revision) throw new Error('This outfit changed on disk. Refresh before generating a fitting preview.');
   const visible = entry.record.layers.filter(layer => !layer.hidden);
   if (!visible.length) throw new Error('Add a visible garment to this outfit first.');
-  const byId = new Map(library.item.map(entry => [entry.record.id, entry.record.name]));
-  const items = [...new Set(visible.map(layer => byId.get(layer.itemId)).filter(Boolean))].join(', ').slice(0, 3000);
-  const prompt = buildFittingPrompt({ notes, hasBackground: Boolean(backgroundImage), mannequin: model === 'mannequin', items });
+  const byId = new Map(library.item.map(entry => [entry.record.id, entry.record]));
+  const items = [...new Set(visible.map(layer => byId.get(layer.itemId)?.name).filter(Boolean))].join(', ').slice(0, 3000);
+  const faceCoverings = new Map();
+  for (const layer of visible) {
+    const item = byId.get(layer.itemId);
+    if (!item) continue;
+    const labels = [item.name, ...(item.categories ?? [item.category])].join(' ');
+    if (!/\b(?:masks?|gasmasks?|respirators?|balaclavas?|veils?|face[ -]coverings?|face[ -]shields?)\b/i.test(labels)) continue;
+    const edited = item.edits?.find(edit => 'edit:' + edit.id === layer.variant)?.file;
+    const file = (layer.variant === 'cutout' ? item.cutout : edited) ?? item.original;
+    faceCoverings.set(file, item.name);
+  }
+  const detailNames = [];
+  // Keep the multipart request compact. The collage still includes every visible layer.
+  for (const [file, name] of [...faceCoverings].slice(0, 8)) {
+    const photo = nativeImage.createFromBuffer(await store.readImage(root, file));
+    if (photo.isEmpty()) continue;
+    const { width, height } = photo.getSize();
+    const detail = Math.max(width, height) > 768 ? photo.resize(width >= height ? { width: 768 } : { height: 768 }) : photo;
+    references.push({ image: detail.toPNG(), filename: 'face-covering-' + (detailNames.length + 1) + '.png' });
+    detailNames.push(name);
+  }
+  const prompt = buildFittingPrompt({
+    notes, hasBackground: Boolean(backgroundImage), mannequin: model === 'mannequin', items, faceCoverings: detailNames
+  });
   const png = await requestImageEdit({
     apiKey: sessionApiKey, image: modelImage, filename: 'model.jpg', references, prompt,
     background: 'opaque', size: '1024x1536'
@@ -224,6 +324,30 @@ handle('generateFitting', async (id, revision, request) => {
   return store.saveRecord(root, 'outfit', {
     ...entry.record, fittings: [...(entry.record.fittings ?? []), fitting]
   }, entry.revision);
+});
+
+handle('reviseFitting', async (id, revision, fittingId, notes) => {
+  if (!sessionApiKey) throw new Error('Connect an OpenAI API key first.');
+  if (typeof notes !== 'string' || !notes.trim() || notes.length > 8000) {
+    throw new Error('Describe the changes in 1 to 8,000 characters.');
+  }
+  const library = await store.openLibrary(root);
+  const entry = library.outfit.find(entry => entry.record.id === id);
+  if (!entry || entry.revision !== revision) throw new Error('This outfit changed on disk. Refresh before editing its preview.');
+  const source = entry.record.fittings?.find(fitting => fitting.id === fittingId);
+  if (!source) throw new Error('Choose a saved fitting preview.');
+  const image = await store.readImage(root, source.file);
+  const png = await requestImageEdit({
+    apiKey: sessionApiKey, image, filename: source.file, background: 'opaque', size: '1024x1536',
+    prompt: 'Edit this exact fitting preview according to the requested changes below. Preserve the model, clothing, composition, lighting, and background wherever the request does not call for changes. Return the revised image.\n\nRequested changes:\n' + notes.trim()
+  });
+  if (nativeImage.createFromBuffer(png).isEmpty()) throw new Error('OpenAI returned an unreadable fitting image.');
+  const fitting = {
+    ...source, id: randomUUID(), file: await store.addImage(root, png), editNotes: notes.trim(), createdAt: new Date().toISOString()
+  };
+  return store.saveRecord(root, 'outfit', {
+    ...entry.record, fittings: [...entry.record.fittings, fitting]
+  }, revision);
 });
 
 handle('exportBackup', async () => {

@@ -19,6 +19,11 @@ function ensure(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+function validVariant(value) {
+  return ['original', 'cutout'].includes(value) ||
+    (typeof value === 'string' && value.startsWith('edit:') && idPattern.test(value.slice(5)));
+}
+
 export async function atomicWrite(file, data) {
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
@@ -39,7 +44,13 @@ function validate(kind, record) {
   if (kind === 'item') {
     ensure(statuses.includes(record.status) && assetPattern.test(record.original), 'Invalid wardrobe item.');
     ensure(!record.cutout || assetPattern.test(record.cutout), 'Invalid cutout.');
+    ensure(record.hair === undefined || (record.hair && typeof record.hair === 'object' && !Array.isArray(record.hair) &&
+      Object.entries(record.hair).every(([part, value]) => ['front', 'back'].includes(part) && validVariant(value) &&
+        (value === 'original' || (value === 'cutout' ? Boolean(record.cutout) :
+          record.edits?.some(edit => edit?.id === value.slice(5)))))), 'Invalid front or back hair image.');
     ensure(record.colors === undefined || (typeof record.colors === 'string' && record.colors.length <= 240), 'Invalid item colors.');
+    ensure(record.hairSplitMarkup === undefined || (assetPattern.test(record.hairSplitMarkup?.source) &&
+      assetPattern.test(record.hairSplitMarkup?.file)), 'Invalid hair split annotation.');
     ensure(record.markups === undefined || (record.markups && typeof record.markups === 'object' &&
       !Array.isArray(record.markups) && Object.entries(record.markups).every(([source, file]) =>
         assetPattern.test(source) && assetPattern.test(file))), 'Invalid annotations.');
@@ -49,17 +60,19 @@ function validate(kind, record) {
     ensure(record.edits === undefined || (Array.isArray(record.edits) &&
       new Set(record.edits.map(edit => edit?.id)).size === record.edits.length &&
       record.edits.every(edit => edit && idPattern.test(edit.id) && assetPattern.test(edit.file) &&
-        ['extract', 'edit'].includes(edit.kind))), 'Invalid image versions.');
+        ['extract', 'edit', 'erase', 'hair'].includes(edit.kind))), 'Invalid image versions.');
     return;
   }
   ensure(record.silhouette === undefined || (['male', 'female'].includes(record.silhouette?.shape) &&
     color.test(record.silhouette?.color)), 'Invalid silhouette.');
   ensure(record.artboard === undefined || [record.artboard?.width, record.artboard?.height].every(value =>
     Number.isFinite(value) && value > 0 && value <= 10000), 'Invalid artboard dimensions.');
+  ensure(record.notes === undefined || (typeof record.notes === 'string' && record.notes.length <= 50_000), 'Invalid outfit notes.');
   ensure(record.fittings === undefined || (Array.isArray(record.fittings) && record.fittings.every(fitting =>
     fitting && idPattern.test(fitting.id) && assetPattern.test(fitting.file) &&
     fittingModels.includes(fitting.model) && fittingBackgrounds.includes(fitting.background) &&
     typeof fitting.notes === 'string' && fitting.notes.length <= 8000 &&
+    (fitting.editNotes === undefined || (typeof fitting.editNotes === 'string' && fitting.editNotes.length <= 8000)) &&
     (fitting.model === 'custom' ? assetPattern.test(fitting.modelFile) : fitting.modelFile === undefined) &&
     (fitting.background === 'custom' ? assetPattern.test(fitting.backgroundFile) : fitting.backgroundFile === undefined)
   )), 'Invalid fitting room history.');
@@ -67,9 +80,10 @@ function validate(kind, record) {
     idPattern.test(layer.id) && idPattern.test(layer.itemId) &&
     [layer.x, layer.y, layer.scale, layer.rotation].every(Number.isFinite) &&
     layer.scale >= 10 && layer.scale <= 300 &&
-    (['original', 'cutout'].includes(layer.variant) ||
-      (typeof layer.variant === 'string' && layer.variant.startsWith('edit:') && idPattern.test(layer.variant.slice(5)))) &&
-    typeof layer.hidden === 'boolean'
+    (layer.scaleY === undefined || (Number.isFinite(layer.scaleY) && layer.scaleY >= 10 && layer.scaleY <= 300)) &&
+    validVariant(layer.variant) && (layer.hairPart === undefined || ['front', 'back'].includes(layer.hairPart)) &&
+    typeof layer.hidden === 'boolean' && [layer.locked, layer.mirrored, layer.behindSilhouette].every(value =>
+      value === undefined || typeof value === 'boolean')
   ), 'Invalid outfit layers.');
 }
 
@@ -107,6 +121,8 @@ function validatePreferences(record) {
   ensure(record && Array.isArray(record.categories) &&
     Array.isArray(record.measurements) && Array.isArray(record.shopping), 'Invalid library settings.');
   ensure(record.categories.every(value => typeof value === 'string' && value.trim() && value.length <= 60) &&
+    (record.stores === undefined || (Array.isArray(record.stores) && record.stores.every(value =>
+      typeof value === 'string' && value.trim() && value.length <= 120))) &&
     (record.swatches === undefined || (Array.isArray(record.swatches) && record.swatches.every(value => typeof value === 'string' && color.test(value)))) &&
     (record.palettes === undefined || (Array.isArray(record.palettes) &&
       record.palettes.every(value => value && idPattern.test(value.id) && typeof value.name === 'string' && value.name.trim() &&
@@ -200,7 +216,7 @@ export async function readImage(root, name) {
 }
 
 function itemImages(item) {
-  return [item.original, item.cutout, ...(item.edits ?? []).map(edit => edit.file),
+  return [item.original, item.cutout, ...(item.edits ?? []).map(edit => edit.file), item.hairSplitMarkup?.file,
     ...Object.values(item.markups ?? {})].filter(Boolean);
 }
 

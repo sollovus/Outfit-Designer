@@ -8,10 +8,14 @@ export type Item = {
   variantOf?: string;
   colors?: string;
   markups?: Record<string, string>;
-  edits?: { id: string; kind: 'extract' | 'edit'; file: string }[];
+  hair?: Partial<Record<HairPart, Variant>>;
+  hairSplitMarkup?: { source: string; file: string };
+  edits?: { id: string; kind: 'extract' | 'edit' | 'erase' | 'hair'; file: string }[];
   editSettings?: { main: string | null; trim: string | null; notes: string };
 };
 export type Variant = 'original' | 'cutout' | `edit:${string}`;
+export type HairPart = 'front' | 'back';
+export const hairPartName = { front: 'Front hair', back: 'Back hair' } as const;
 export type ImageEdit = {
   kind: 'edit'; source: string; main: string | null; trim: string | null; notes: string;
   markup?: Uint8Array<ArrayBuffer> | null;
@@ -20,13 +24,17 @@ export type MarkupDraft = Record<string, Uint8Array<ArrayBuffer> | null>;
 export type Layer = {
   id: string; itemId: string; variant: Variant; hidden: boolean;
   x: number; y: number; scale: number; rotation: number;
+  scaleY?: number;
+  locked?: boolean; mirrored?: boolean;
+  hairPart?: HairPart;
+  behindSilhouette?: boolean;
 };
 export type Silhouette = { shape: 'male' | 'female'; color: string };
 export type FittingModel = 'mannequin' | 'goth' | 'custom';
 export type FittingBackground = 'studio' | 'snow' | 'forest' | 'factory' | 'balcony' | 'beach' | 'custom';
 export type Fitting = {
   id: string; file: string; model: FittingModel; background: FittingBackground;
-  notes: string; createdAt: string; modelFile?: string; backgroundFile?: string;
+  notes: string; createdAt: string; modelFile?: string; backgroundFile?: string; editNotes?: string;
 };
 export type FittingRequest = {
   model: FittingModel; background: FittingBackground; notes: string;
@@ -34,11 +42,11 @@ export type FittingRequest = {
 };
 export type Outfit = {
   id: string; name: string; layers: Layer[]; silhouette?: Silhouette;
-  artboard?: { width: number; height: number }; fittings?: Fitting[];
+  artboard?: { width: number; height: number }; fittings?: Fitting[]; notes?: string;
 };
 export type Entry<T> = { record: T; revision: string };
 export type MeasurementGroup = { id: string; name: string; notes: string };
-export type Preferences = { categories: string[]; swatches?: string[]; measurements: MeasurementGroup[]; shopping: string[] };
+export type Preferences = { categories: string[]; swatches?: string[]; stores?: string[]; measurements: MeasurementGroup[]; shopping: string[] };
 export type Library = {
   root: string; item: Entry<Item>[]; outfit: Entry<Outfit>[]; warnings: string[];
   preferences: Preferences; preferencesRevision: string | null;
@@ -62,7 +70,11 @@ type Desktop = {
   aiStatus(): Promise<boolean>;
   setApiKey(key: string): Promise<boolean>;
   editImage(record: Item, revision: string, request: ImageEdit, drafts?: MarkupDraft): Promise<Entry<Item> | { conflict: string }>;
+  splitHair(record: Item, revision: string, source: string, markup: Uint8Array<ArrayBuffer> | undefined,
+    drafts?: MarkupDraft): Promise<Entry<Item> | { conflict: string }>;
   generateFitting(outfitId: string, revision: string, request: FittingRequest): Promise<Entry<Outfit> | { conflict: string }>;
+  createFittingModel(notes: string, image?: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>>;
+  reviseFitting(outfitId: string, revision: string, fittingId: string, notes: string): Promise<Entry<Outfit> | { conflict: string }>;
 };
 
 export const desktop = (globalThis as typeof globalThis & { outfitDesigner?: Desktop }).outfitDesigner!;

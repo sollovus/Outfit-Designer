@@ -76,14 +76,17 @@ test('stores physical variants and keeps library settings in portable backups', 
     const blue = { ...red, id: randomUUID(), name: 'Gloves — blue' };
     for (const item of [originalItem, red, blue]) await saveRecord(root, 'item', item, null);
     const outfit = {
-      id: randomUUID(), name: 'Both colors', silhouette: { shape: 'male', color: '#777777' },
+      id: randomUUID(), name: 'Both colors', notes: 'Bring the red pair.', silhouette: { shape: 'male', color: '#777777' },
       layers: [red, blue].map(item => ({
-        id: randomUUID(), itemId: item.id, variant: 'original', x: 50, y: 50, scale: 100, rotation: 0, hidden: false
+        id: randomUUID(), itemId: item.id, variant: 'original', x: 50, y: 50, scale: 100, rotation: 0, hidden: false,
+        locked: item.id === blue.id, mirrored: item.id === red.id,
+        ...(item.id === red.id ? { scaleY: 68 } : {})
       }))
     };
     await saveRecord(root, 'outfit', outfit, null);
     const settings = {
       categories: ['Arms', 'Gloves'],
+      stores: ['Latex Shop'],
       palettes: [{ id: randomUUID(), name: 'Black and red', main: '#101010', trim: '#a52020' }],
       measurements: [{ id: randomUUID(), name: 'Arms', notes: 'Wrist — 16 cm' }],
       shopping: [red.id, blue.id]
@@ -95,6 +98,8 @@ test('stores physical variants and keeps library settings in portable backups', 
     const { palettes, ...expectedSettings } = settings;
     assert.deepEqual(restored.preferences, { ...expectedSettings, swatches: [palettes[0].main, palettes[0].trim] });
     assert.deepEqual(restored.outfit[0].record.silhouette, outfit.silhouette);
+    assert.equal(restored.outfit[0].record.notes, 'Bring the red pair.');
+    assert.deepEqual(restored.outfit[0].record.layers, outfit.layers);
     assert.equal(restored.item.find(entry => entry.record.id === red.id).record.variantOf, originalItem.id);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -155,6 +160,29 @@ test('portable backups restore fitting previews and custom references', async ()
     for (const name of [file, modelFile, backgroundFile]) {
       assert.deepEqual(await readFile(path.join(restored, 'Wardrobes', 'Images', name)), png);
     }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('keeps front and back hair with one purchasable item and restores both outfit layers', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'outfit-hair-'));
+  try {
+    await openLibrary(root);
+    const original = await addImage(root, png);
+    const back = { id: randomUUID(), kind: 'hair', file: await addImage(root, png) };
+    const item = { id: randomUUID(), name: 'Black wig', status: 'Wishlist', category: 'Hair', original,
+      edits: [back], hair: { front: 'original', back: 'edit:' + back.id } };
+    await saveRecord(root, 'item', item, null);
+    const outfit = { id: randomUUID(), name: 'Goth outfit', layers: ['back', 'front'].map(hairPart => ({
+      id: randomUUID(), itemId: item.id, variant: item.hair[hairPart], hairPart,
+      behindSilhouette: hairPart === 'back', x: 50, y: 22, scale: 55, rotation: 0, hidden: false
+    })) };
+    await saveRecord(root, 'outfit', outfit, null);
+    assert.deepEqual(missingItems([item], [outfit]), [{ item, outfits: 1 }]);
+    const restored = await openLibrary(await restoreBackup(root, await exportBackup(root)));
+    assert.deepEqual(restored.item[0].record.hair, item.hair);
+    assert.deepEqual(restored.outfit[0].record.layers, outfit.layers);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

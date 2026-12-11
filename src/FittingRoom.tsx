@@ -5,7 +5,7 @@ import type { Entry, Fitting, FittingBackground, FittingModel, FittingRequest, I
 
 const modelPictures = {
   mannequin: new URL('./assets/fitting/mannequin.jpg', import.meta.url).href,
-  goth: new URL('./assets/fitting/goth.jpg', import.meta.url).href
+  goth: new URL('./assets/fitting/goth-hair-over-ears.jpg', import.meta.url).href
 };
 const scenes = {
   snow: { name: 'Snowy forest', url: new URL('./assets/fitting/snow.jpg', import.meta.url).href },
@@ -56,19 +56,23 @@ async function toJpeg(url: string) {
 type Props = {
   outfits: Entry<Outfit>[]; items: Item[]; preferredId: string; active: boolean; busy: boolean; aiConnected: boolean;
   connect(): void; generate(entry: Entry<Outfit>, prepare: () => Promise<FittingRequest>): Promise<Fitting | undefined>;
+  revise(entry: Entry<Outfit>, preview: Fitting, notes: string): Promise<Fitting | undefined>;
   run(action: () => Promise<void>): Promise<void>;
 };
 
-export function FittingRoom({ outfits, items, preferredId, active, busy, aiConnected, connect, generate, run }: Props) {
+export function FittingRoom({ outfits, items, preferredId, active, busy, aiConnected, connect, generate, revise, run }: Props) {
   const [outfitId, setOutfitId] = useState('');
   const [model, setModel] = useState<FittingModel>('mannequin');
   const [background, setBackground] = useState<FittingBackground>('studio');
   const [notes, setNotes] = useState('');
   const [modelUpload, setModelUpload] = useState<File>();
+  const [createdModel, setCreatedModel] = useState<File>();
+  const [modelNotes, setModelNotes] = useState('');
   const [backgroundUpload, setBackgroundUpload] = useState<File>();
   const [savedModel, setSavedModel] = useState<string>();
   const [savedBackground, setSavedBackground] = useState<string>();
   const [resultId, setResultId] = useState('');
+  const [editNotes, setEditNotes] = useState('');
   const [exported, setExported] = useState('');
   const entry = outfits.find(entry => entry.record.id === outfitId);
   const history = entry?.record.fittings ?? [];
@@ -89,6 +93,7 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
     setModelUpload(undefined);
     setBackgroundUpload(undefined);
     setResultId(fitting?.id ?? '');
+    setEditNotes('');
   }
 
   function selectOutfit(id: string) {
@@ -120,6 +125,35 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
     if (result) loadSettings(result);
   }
 
+  async function editPreview() {
+    if (!entry || !result || !editNotes.trim()) return;
+    if (!aiConnected) { connect(); return; }
+    const edited = await revise(entry, result, editNotes.trim());
+    if (edited) {
+      setResultId(edited.id);
+      setEditNotes('');
+    }
+  }
+
+  function useCreatedModel(photo: File) {
+    setModel('custom');
+    setModelUpload(photo);
+    setSavedModel(undefined);
+  }
+
+  async function createModel(edit: boolean) {
+    if (!modelNotes.trim() || (edit && !modelSource)) return;
+    if (!aiConnected) { connect(); return; }
+    await run(async () => {
+      const reference = edit ? await toJpeg(modelSource) : undefined;
+      const png = await desktop.createFittingModel(modelNotes.trim(), reference);
+      const photo = new File([png], 'Fitting model.png', { type: 'image/png' });
+      setCreatedModel(photo);
+      useCreatedModel(photo);
+      setModelNotes('');
+    });
+  }
+
   return <section className="workspace fitting-room" inert={busy}>
     <div className="panel fitting-controls">
       <label>Saved outfit<select value={outfitId} onChange={event => selectOutfit(event.target.value)}>
@@ -140,6 +174,20 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
         onChange={event => { const photo = event.target.files?.[0]; if (photo) {setModelUpload(photo); setSavedModel(undefined);} }} />
         {modelPreview && <img className="uploaded-reference" src={modelPreview} alt="Selected model reference" />}
       </label>}
+      <label>Model prompt<textarea maxLength={8000} rows={3} value={modelNotes}
+        placeholder="Describe a new model or changes to the selected model, such as hair, makeup, or proportions."
+        onChange={event => setModelNotes(event.target.value)} /></label>
+      <div className="actions">
+        <button type="button" disabled={!modelNotes.trim()} onClick={() => void createModel(false)}>Generate new model</button>
+        <button type="button" disabled={!modelNotes.trim() || !modelSource} onClick={() => void createModel(true)}>Edit selected model</button>
+      </div>
+      {createdModel && <div className="actions">
+        {modelUpload !== createdModel && <button type="button" onClick={() => useCreatedModel(createdModel)}>Use last AI model</button>}
+        <button type="button" onClick={() => void run(async () => {
+          await desktop.exportPng('Fitting model', new Uint8Array(await createdModel.arrayBuffer()));
+        })}>Export AI model as PNG</button>
+      </div>}
+      <p className="muted">One paid OpenAI request per model generation or edit. The result is selected for the next fitting.</p>
 
       <h2>Background</h2>
       <div className="fitting-options" aria-label="Background options">
@@ -169,10 +217,18 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
       {!!history.length && <label>Saved previews<select value={resultId} onChange={event =>
         loadSettings(history.find(fitting => fitting.id === event.target.value))}>
         {[...history].reverse().map((fitting,index) => <option key={fitting.id} value={fitting.id}>
-          {modelNames[fitting.model]} · {fitting.background === 'studio' ? 'Studio / prompt' : fitting.background === 'custom' ? 'Custom background' : scenes[fitting.background].name} · {history.length-index}
+          {modelNames[fitting.model]} · {fitting.background === 'studio' ? 'Studio / prompt' : fitting.background === 'custom' ? 'Custom background' : scenes[fitting.background].name} · {history.length-index}{fitting.editNotes ? ' · Edited' : ''}
         </option>)}
       </select></label>}
-      {resultPreview ? <><img src={resultPreview} alt="Generated outfit fitting preview" />
+      {resultPreview && result ? <><img src={resultPreview} alt="Generated outfit fitting preview" />
+        {result.editNotes && <p className="muted">Requested edit: {result.editNotes}</p>}
+        <label>Changes to this preview<textarea maxLength={8000} rows={4} value={editNotes}
+          placeholder="Make the lighting softer and turn the model slightly to the left."
+          onChange={event => setEditNotes(event.target.value)} /></label>
+        <button type="button" className="primary" disabled={busy || !editNotes.trim()} onClick={() => void editPreview()}>
+          Apply changes to preview
+        </button>
+        <p className="muted">One paid OpenAI request per edit. Earlier versions stay in Saved previews.</p>
         <button onClick={() => void run(async () => {
           if (result && entry && await desktop.exportPng(entry.record.name + ' - fitting', await desktop.readImage(result.file))) {
             setExported(result.id);
