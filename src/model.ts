@@ -10,7 +10,7 @@ export type Item = {
   markups?: Record<string, string>;
   hair?: Partial<Record<HairPart, Variant>>;
   hairSplitMarkup?: { source: string; file: string };
-  edits?: { id: string; kind: 'extract' | 'edit' | 'erase' | 'hair'; file: string }[];
+  edits?: { id: string; kind: 'extract' | 'edit' | 'erase' | 'hair' | 'recolor'; file: string }[];
   editSettings?: { main: string | null; trim: string | null; notes: string };
 };
 export type Variant = 'original' | 'cutout' | `edit:${string}`;

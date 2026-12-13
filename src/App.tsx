@@ -11,6 +11,7 @@ import { ColorPicker } from './ColorPicker';
 import { ItemSearch, WardrobeTree } from './ItemSearch';
 import { FittingRoom } from './FittingRoom';
 import { Eraser } from './Eraser';
+import { HueSaturation } from './HueSaturation';
 import { layerCenter, minScale, maxScale, transformLayers, verticalScale, wrapDegrees } from './layer-transforms';
 import './styles.css';
 
@@ -369,10 +370,10 @@ function App() {
     setStatus('Image version deleted.');
   }
 
-  async function saveErased(record: Item, expected: string, bytes: Uint8Array<ArrayBuffer>, markups: MarkupDraft) {
+  async function saveLocalEdit(record: Item, expected: string, bytes: Uint8Array<ArrayBuffer>, markups: MarkupDraft, kind: 'erase' | 'recolor') {
     const file = await desktop.addImage(bytes);
-    await saveItem({ ...record, edits: [...(record.edits ?? []), { id: crypto.randomUUID(), kind: 'erase', file }] }, expected, markups);
-    setStatus('Erased copy saved as a new image version.');
+    await saveItem({ ...record, edits: [...(record.edits ?? []), { id: crypto.randomUUID(), kind, file }] }, expected, markups);
+    setStatus(kind === 'recolor' ? 'Recolor saved as a new image version.' : 'Erased copy saved as a new image version.');
   }
 
   async function uploadHairPart(record: Item, expected: string, part: HairPart, photo: File, markups: MarkupDraft) {
@@ -875,7 +876,8 @@ function App() {
           save={(record, markups) => void perform(() => saveItem(record, selectedDraft?.revision ?? selected.revision, markups))}
           deleteVersion={(record, version, markups) => void perform(() =>
             deleteImageVersion(record, selectedDraft?.revision ?? selected.revision, version, markups))}
-          erase={(record, bytes, markups) => void perform(() => saveErased(record, selectedDraft?.revision ?? selected.revision, bytes, markups))}
+          saveLocal={(record, bytes, markups, kind) => void perform(() =>
+            saveLocalEdit(record, selectedDraft?.revision ?? selected.revision, bytes, markups, kind))}
           uploadHair={(record, part, photo, markups) => void perform(() =>
             uploadHairPart(record, selectedDraft?.revision ?? selected.revision, part, photo, markups))}
           edit={(record, request, markups) => void applyImageEdit(record, selectedDraft?.revision ?? selected.revision, request, markups)}
@@ -1136,9 +1138,9 @@ function ProductLink({ item, open }: { item: Item; open(url: string): void }) {
   }}>Open product</a>;
 }
 
-function ItemEditor({ entry, draft: working, change, root, busy, save, deleteVersion, erase, uploadHair, edit, split, aiConnected, categoryOptions, swatches, addCategory, saveSwatch, stores, addStore, createVariant, remove }: {
+function ItemEditor({ entry, draft: working, change, root, busy, save, deleteVersion, saveLocal, uploadHair, edit, split, aiConnected, categoryOptions, swatches, addCategory, saveSwatch, stores, addStore, createVariant, remove }: {
   entry: Entry<Item>; root: string; busy: boolean; save(record: Item, markups: MarkupDraft): void;
-  erase(record: Item, bytes: Uint8Array<ArrayBuffer>, markups: MarkupDraft): void;
+  saveLocal(record: Item, bytes: Uint8Array<ArrayBuffer>, markups: MarkupDraft, kind: 'erase' | 'recolor'): void;
   deleteVersion(record: Item, version: Variant, markups: MarkupDraft): void;
   uploadHair(record: Item, part: HairPart, photo: File, markups: MarkupDraft): void;
   draft: ItemDraft; change(transform: (draft: ItemDraft) => ItemDraft): void;
@@ -1153,9 +1155,11 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, deleteVer
   const [version, setVersion] = useState<Variant>(() => imageOptions(entry.record).at(-1)!.value);
   const source = options.find(option => option.value === version) ?? options[0];
   const settings = draft.editSettings ?? { main: null, trim: null, notes: '' };
-  const [annotating, setAnnotating] = useState(false);
-  const [erasing, setErasing] = useState(false);
-  const [splitting, setSplitting] = useState(false);
+  const [tool, setTool] = useState<'pen' | 'eraser' | 'split' | 'recolor'>();
+  const annotating = tool === 'pen';
+  const erasing = tool === 'eraser';
+  const splitting = tool === 'split';
+  const recoloring = tool === 'recolor';
   const [hairDrafts, setHairDrafts] = useState<MarkupDraft>({});
   const hairMarks = hairDrafts[source.file];
   const savedHairMarks = draft.hairSplitMarkup?.source === source.file ? draft.hairSplitMarkup.file : undefined;
@@ -1177,9 +1181,7 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, deleteVer
   }
   useEffect(() => {
     setVersion(imageOptions(entry.record).at(-1)!.value);
-    setAnnotating(false);
-    setErasing(false);
-    setSplitting(false);
+    setTool(undefined);
     setHairDrafts({});
   }, [entry.revision]);
   return <div className="item-details">
@@ -1196,10 +1198,11 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, deleteVer
             deleteVersion(draft, source.value, markups);
           }
         }}>Delete version</button>}
-        <button type="button" onClick={() => { setAnnotating(!annotating); setErasing(false); setSplitting(false); }}>{annotating ? 'Close pen notes' : 'Draw pen notes'}</button>
-        <button type="button" onClick={() => { setErasing(!erasing); setAnnotating(false); setSplitting(false); }} aria-expanded={erasing}>Eraser brush</button>
+        <button type="button" onClick={() => setTool(annotating ? undefined : 'pen')}>{annotating ? 'Close pen notes' : 'Draw pen notes'}</button>
+        <button type="button" onClick={() => setTool(erasing ? undefined : 'eraser')} aria-expanded={erasing}>Eraser brush</button>
+        <button type="button" onClick={() => setTool(recoloring ? undefined : 'recolor')} aria-expanded={recoloring}>Hue / Saturation</button>
         {(itemCategories(draft).includes('Hair') || draft.hair) && <button type="button"
-          aria-expanded={splitting} onClick={() => { setSplitting(!splitting); setAnnotating(false); setErasing(false); }}>
+          aria-expanded={splitting} onClick={() => setTool(splitting ? undefined : 'split')}>
           Split hair with AI
         </button>}
       </div>
@@ -1210,8 +1213,10 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, deleteVer
         <button type="button" disabled={busy || !hasHairMarks || !draft.name.trim()}
           onClick={() => split(draft, source.file, hairMarks ?? undefined, markups)}>Generate front and back</button>
       </section>}
-      {erasing && <Eraser key={source.file} file={source.file} busy={busy} close={() => setErasing(false)}
-        save={bytes => erase(draft, bytes, markups)} />}
+      {erasing && <Eraser key={source.file} file={source.file} busy={busy} close={() => setTool(undefined)}
+        save={bytes => saveLocal(draft, bytes, markups, 'erase')} />}
+      {recoloring && <HueSaturation key={source.file} file={source.file} busy={busy || !draft.name.trim()}
+        save={bytes => saveLocal(draft, bytes, markups, 'recolor')} />}
       {annotating && <Markup key={source.file} file={source.file} saved={draft.markups?.[source.file]}
         draft={markups[source.file]} onChange={markup => change(previous => ({
           ...previous, markups: { ...previous.markups, [source.file]: markup }

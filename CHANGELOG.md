@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.3.0
+
+- Added a local Hue / Saturation editor with live preview, Colorize, and saving as a new image version.
+
+- Fixed garment isolation with no colors or edit notes, including when an image already has saved pen marks.
+
 ## 1.2.0
 
 - Added seven-color pen notes to fitting preview edits.

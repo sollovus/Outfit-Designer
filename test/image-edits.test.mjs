@@ -61,7 +61,9 @@ test('builds garment extraction and two-color prompts with Markdown notes', () =
   assert.ok(edit.includes(notes));
   assert.match(edit, /align features that are symmetrical/);
   assert.match(edit, /Never invent stitches/);
-  assert.throws(() => buildPrompt({ ...subject, kind: 'edit', main: null, trim: null, notes: '' }), /Choose a color/);
+  assert.equal(buildPrompt({ ...subject, kind: 'edit', main: null, trim: null, notes: '  ' }), cutout);
+  const markupOnly = buildPrompt({ ...subject, kind: 'edit', main: null, trim: null, notes: '', markup: png });
+  assert.match(markupOnly, /Use the colored pen marks/);
 });
 
 test('uses one fitting request with the model, outfit, scene and mask detail in order', async () => {

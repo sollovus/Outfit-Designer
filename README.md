@@ -20,6 +20,8 @@ Use **Export backup** to write a portable `.outfit-backup` file. **Restore backu
 
 ## Use the AI image editor
 
+For a local recolor, select an **Image version** and open **Hue / Saturation**. Adjust the sliders with a live preview, then choose **Save recolor as version**. **Colorize** tints the whole image. Raise Lightness slightly to tint pure black. This tool works locally and preserves transparency.
+
 1. In the [OpenAI API dashboard](https://platform.openai.com/api-keys), create an API key for a project with API billing and image-model access.
 2. Open Outfit Designer and click **OpenAI setup**. Paste the key into the password field and click **Use key for this session**. The app keeps it in memory until you close it. You can also launch with an existing `OPENAI_API_KEY` environment variable.
 3. Select the photo you want to edit. Open **Main color** or **Trim color** to choose a color or save it as a reusable swatch. Enter Markdown instructions and optionally open **Draw pen notes** to mark different regions in different colors.

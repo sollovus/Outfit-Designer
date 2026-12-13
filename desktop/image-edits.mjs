@@ -14,9 +14,11 @@ export function buildPrompt(request) {
 
   if (request?.kind !== 'edit' || typeof request.notes !== 'string' || request.notes.length > 8000 ||
       (request.main !== null && !hex.test(request.main)) ||
-      (request.trim !== null && !hex.test(request.trim)) ||
-      (!request.main && !request.trim && !request.notes.trim() && !request.markup)) {
-    throw new Error('Choose a color or enter edit notes (up to 8,000 characters).');
+      (request.trim !== null && !hex.test(request.trim))) {
+    throw new Error('Use valid hex colors and up to 8,000 characters of edit notes.');
+  }
+  if (!request.main && !request.trim && !request.notes.trim() && !request.markup) {
+    return buildPrompt({ ...request, kind: 'extract' });
   }
   const changes = [];
   if (request.main) changes.push('Main color: ' + request.main.toUpperCase() +

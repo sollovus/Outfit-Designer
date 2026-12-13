@@ -204,8 +204,8 @@ handle('editImage', async (record, revision, request, drafts) => {
   if (markup && (!(markup instanceof Uint8Array) || markup.byteLength > 20 * 1024 * 1024)) {
     throw new Error('The red-pen markup is too large.');
   }
-  const isCutout = !request.main && !request.trim && !request.notes?.trim() && !markup;
-  const prompt = buildPrompt({ ...request, kind: isCutout ? 'extract' : 'edit',
+  const isCutout = !request.main && !request.trim && typeof request.notes === 'string' && !request.notes.trim() && !markup;
+  const prompt = buildPrompt({ ...request, kind: 'edit', markup,
     name: record.name, category: (record.categories ?? [record.category]).join(', ') });
   const image = await store.readImage(root, source);
   const png = await requestImageEdit({ apiKey: sessionApiKey, image, filename: source, prompt, markup });

@@ -6,7 +6,7 @@ export function imageOptions(item: Item) {
   ];
   if (item.cutout) options.push({ value: 'cutout', label: 'Existing cutout', file: item.cutout });
   for (const edit of item.edits ?? []) {
-    const label = { extract: 'AI cutout', erase: 'Eraser edit', edit: 'AI edit', hair: 'Hair upload' }[edit.kind];
+    const label = { extract: 'AI cutout', erase: 'Eraser edit', edit: 'AI edit', hair: 'Hair upload', recolor: 'Color adjustment' }[edit.kind];
     options.push({ value: `edit:${edit.id}`, label: label + ' ' + options.length, file: edit.file });
   }
   return options;

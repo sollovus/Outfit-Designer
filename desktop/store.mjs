@@ -60,7 +60,7 @@ function validate(kind, record) {
     ensure(record.edits === undefined || (Array.isArray(record.edits) &&
       new Set(record.edits.map(edit => edit?.id)).size === record.edits.length &&
       record.edits.every(edit => edit && idPattern.test(edit.id) && assetPattern.test(edit.file) &&
-        ['extract', 'edit', 'erase', 'hair'].includes(edit.kind))), 'Invalid image versions.');
+        ['extract', 'edit', 'erase', 'hair', 'recolor'].includes(edit.kind))), 'Invalid image versions.');
     return;
   }
   ensure(record.silhouette === undefined || (['male', 'female'].includes(record.silhouette?.shape) &&
