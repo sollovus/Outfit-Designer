@@ -36,7 +36,7 @@ export function buildPrompt(request) {
   ].join('\n\n');
 }
 
-export function buildFittingPrompt({ notes, hasBackground, mannequin, items, faceCoverings = [] }) {
+export function buildFittingPrompt({ notes, hasBackground, mannequin, items, faceCoverings = [], itemSheets = [] }) {
   if (typeof notes !== 'string' || notes.length > 8000) throw new Error('Use up to 8,000 characters for fitting instructions.');
   return [
     'Create one polished, photorealistic full-body fashion fitting preview in portrait orientation.',
@@ -52,6 +52,10 @@ export function buildFittingPrompt({ notes, hasBackground, mannequin, items, fac
     ...faceCoverings.map((name, index) =>
       'Reference ' + ((hasBackground ? 4 : 3) + index) + ' shows the required face covering "' + name +
       '" in detail. Put that piece on the subject’s face using the outfit collage for placement.'),
+    itemSheets.length ? 'Use each isolated item reference to recover the complete shape and construction, including details obscured in the outfit collage. For example, preserve a bolero’s puffed shoulders even when hair overlaps them. Use the outfit collage for placement and layering. Include each piece in the final outfit with natural overlap.' : '',
+    ...itemSheets.map(({ columns, names }, index) =>
+      'Reference ' + ((hasBackground ? 4 : 3) + faceCoverings.length + index) +
+      ' is an item detail sheet with ' + columns + ' columns. Cells from left to right, then top to bottom: ' + JSON.stringify(names) + '.'),
     hasBackground ? 'Reference 3 is the selected location. Preserve its recognizable setting and integrate the subject with matching perspective, lighting, and ground contact.' :
       'Use a simple studio background unless the scene direction describes a different location.',
     'Default to an eye-level head-to-toe fashion photograph with both feet visible. No collage, text, labels, or extra people.',
@@ -106,12 +110,32 @@ export async function requestModelImage({ apiKey, notes, image }, fetchImage = f
     ' Return a single head-to-toe portrait with the whole subject visible.\n\nModel instructions:\n' + notes.trim();
   const size = '1024x1536';
   if (image) return requestImageEdit({ apiKey, image, filename: 'model.jpg', prompt, background: 'opaque', size }, fetchImage);
-  const body = JSON.stringify({ model, prompt, size, background: 'opaque', output_format: 'png', quality: 'medium', n: 1 });
+  return requestPortrait(apiKey, prompt, fetchImage);
+}
+
+export async function requestBackgroundImage({ apiKey, notes, source }, fetchImage = fetch) {
+  if (!apiKey) throw new Error('Connect an OpenAI API key first.');
+  if (typeof notes !== 'string' || !notes.trim() || notes.length > 8000) {
+    throw new Error('Describe the background in 1 to 8,000 characters.');
+  }
+  const prompt = (source
+    ? 'Edit the supplied background for a full-body fashion fitting. Preserve its composition and features except where the instructions request changes. '
+    : 'Create a single photorealistic portrait-format location for a full-body fashion fitting. ') +
+    'Use an eye-level camera and leave clear space in the foreground for a person to stand. Show the environment only, with no people or mannequins.\n\nScene description:\n' +
+    notes.trim();
+  return source ? requestImageEdit({
+    apiKey, image: source.image, filename: source.filename, prompt, background: 'opaque', size: '1024x1536'
+  }, fetchImage) : requestPortrait(apiKey, prompt, fetchImage);
+}
+
+function requestPortrait(apiKey, prompt, fetchImage) {
+  const body = JSON.stringify({ model, prompt, size: '1024x1536', background: 'opaque', output_format: 'png', quality: 'medium', n: 1 });
   return requestImage('generations', apiKey, body, fetchImage);
 }
 
 async function requestImage(operation, apiKey, body, fetchImage) {
   let response;
+  let payload;
   try {
     response = await fetchImage(imageApi + operation, {
       method: 'POST', headers: {
@@ -120,27 +144,62 @@ async function requestImage(operation, apiKey, body, fetchImage) {
       },
       body, signal: AbortSignal.timeout(300_000)
     });
+    payload = await response.json().catch(error => {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    });
   } catch (error) {
     if (error.name === 'TimeoutError' || error.name === 'AbortError') {
       throw new Error('The OpenAI image request timed out. Check the result and API usage before retrying.');
     }
     throw new Error('Could not reach the OpenAI API. Check your internet connection.');
   }
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    if (response.status === 401) throw new Error('OpenAI rejected the API key. Connect a valid key and try again.');
-    if (response.status === 403 || response.status === 404) throw new Error('This API project could not access the image model. Check its model access and verification.');
-    if (response.status === 429 || payload?.error?.code === 'insufficient_quota') throw new Error('OpenAI reported a rate or quota limit. Check your API project usage and billing.');
-    if (response.status === 400) throw new Error('OpenAI could not process this image or edit request. Try a different product photo or review the edit notes.');
-    throw new Error('OpenAI image editing failed (HTTP ' + response.status + ').');
-  }
+  const id = response.headers.get('x-request-id') ?? '';
+  const requestId = /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? ' Request ID: ' + id + '.' : '';
+  if (!response.ok || payload?.error) throw new Error(imageFailure(response.status, payload?.error, apiKey) + requestId);
   const encoded = payload?.data?.[0]?.b64_json;
-  if (typeof encoded !== 'string' || encoded.length > 35_000_000) {
-    throw new Error('OpenAI did not return a usable image.');
-  }
+  if (typeof encoded !== 'string' || !encoded.length) throw new Error('OpenAI returned no image data.' + requestId);
+  if (encoded.length > 35_000_000) throw new Error('The returned image exceeds the app’s size limit.' + requestId);
   const bytes = Buffer.from(encoded, 'base64');
   if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
-    throw new Error('OpenAI did not return a PNG image.');
+    throw new Error('OpenAI did not return a valid PNG image.' + requestId);
   }
   return bytes;
+}
+
+function imageFailure(status, error, apiKey) {
+  const code = error?.code;
+  if (code === 'moderation_blocked' || code === 'content_policy_violation' || code === 'safety_violations') {
+    const stage = error?.moderation_details?.moderation_stage;
+    if (stage === 'input') return 'OpenAI blocked one or more inputs during its safety check. Review the prompt and reference images.';
+    if (stage === 'output') return 'OpenAI blocked the generated image during its safety check.';
+    return 'OpenAI blocked this image request during a safety check. OpenAI did not specify whether the input or output was blocked.';
+  }
+  if (status === 401) return 'OpenAI rejected the API credentials. Check the key and its project settings.';
+  const reasons = {
+    credit_balance_exhausted: 'The OpenAI account has no API credits remaining.',
+    project_spend_limit_exceeded: 'The OpenAI project reached its spending limit.',
+    organization_spend_limit_exceeded: 'The OpenAI organization reached its spending limit.',
+    api_key_spend_limit_exceeded: 'The OpenAI API key reached its spending limit.',
+    organization_usage_limit_exceeded: 'The OpenAI organization reached its assigned usage limit.',
+    rate_limit_exceeded: 'Too many requests are reaching OpenAI in a short period. Wait before trying again.',
+    slow_down: 'OpenAI asked the app to slow down. Wait before trying again.',
+    server_is_overloaded: 'The OpenAI image model is temporarily overloaded.'
+  };
+  const access = 'OpenAI denied access to the requested image model or could not find it.';
+  const rejected = 'OpenAI rejected the image request.';
+  const statusReasons = {
+    400: rejected, 403: access, 404: access, 422: rejected,
+    429: 'OpenAI reported a rate or quota limit. Check your API usage and billing.'
+  };
+  let reason = statusReasons[status] ?? 'OpenAI could not complete the image request.';
+  if (status >= 500) reason = 'OpenAI reported a temporary service problem.';
+  if (code === 'insufficient_quota' || error?.type === 'insufficient_quota') {
+    reason = 'OpenAI reported insufficient API quota. Check credits and spending limits.';
+  }
+  if (Object.hasOwn(reasons, code)) reason = reasons[code];
+  const detail = typeof error?.message === 'string'
+    ? error.message.replaceAll(apiKey, '[redacted]').replace(/\bsk-[a-zA-Z0-9_*-]{8,}/g, '[redacted]').replace(/\s+/g, ' ').trim().slice(0, 400)
+    : '';
+  return reason + (detail ? ' OpenAI details: ' + detail : ' (HTTP ' + status + ')');
 }

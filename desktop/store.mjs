@@ -64,7 +64,10 @@ function validate(kind, record) {
     return;
   }
   ensure(record.silhouette === undefined || (['male', 'female'].includes(record.silhouette?.shape) &&
-    color.test(record.silhouette?.color)), 'Invalid silhouette.');
+    color.test(record.silhouette?.color) &&
+    [record.silhouette.x, record.silhouette.y, record.silhouette.rotation].every(value => value === undefined || Number.isFinite(value)) &&
+    [record.silhouette.scale, record.silhouette.scaleY].every(value => value === undefined || (Number.isFinite(value) && value >= 10 && value <= 300)) &&
+    [record.silhouette.locked, record.silhouette.mirrored].every(value => value === undefined || typeof value === 'boolean')), 'Invalid silhouette.');
   ensure(record.artboard === undefined || [record.artboard?.width, record.artboard?.height].every(value =>
     Number.isFinite(value) && value > 0 && value <= 10000), 'Invalid artboard dimensions.');
   ensure(record.notes === undefined || (typeof record.notes === 'string' && record.notes.length <= 50_000), 'Invalid outfit notes.');
@@ -124,6 +127,10 @@ function validatePreferences(record) {
     (record.stores === undefined || (Array.isArray(record.stores) && record.stores.every(value =>
       typeof value === 'string' && value.trim() && value.length <= 120))) &&
     (record.swatches === undefined || (Array.isArray(record.swatches) && record.swatches.every(value => typeof value === 'string' && color.test(value)))) &&
+    (record.backgrounds === undefined || (Array.isArray(record.backgrounds) &&
+      new Set(record.backgrounds.map(value => value?.id)).size === record.backgrounds.length &&
+      record.backgrounds.every(value => value && idPattern.test(value.id) && assetPattern.test(value.file) &&
+        typeof value.name === 'string' && value.name.trim() && value.name.length <= 80))) &&
     (record.palettes === undefined || (Array.isArray(record.palettes) &&
       record.palettes.every(value => value && idPattern.test(value.id) && typeof value.name === 'string' && value.name.trim() &&
         (value.main === null || color.test(value.main)) && (value.trim === null || color.test(value.trim))))) &&
@@ -195,6 +202,20 @@ export async function deleteRecord(root, kind, id, expected) {
   await rename(source, path.join(folder, path.basename(source)));
 }
 
+export async function exportFitting(root, outfitId, fittingId) {
+  const { record } = await readRecord(recordPath(root, 'outfit', outfitId), 'outfit');
+  const fitting = record.fittings?.find(entry => entry.id === fittingId);
+  ensure(fitting, 'Choose a saved fitting preview to export.');
+  const bytes = await readImage(root, fitting.file);
+  ensure(imageExtension(bytes) === 'png', 'The saved fitting preview is not a PNG.');
+  const name = record.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().slice(0, 90) || 'Outfit';
+  const folder = path.join(root, 'Renders');
+  await mkdir(folder, { recursive: true });
+  const destination = path.join(folder, name + ' - fitting - ' + randomUUID() + '.png');
+  await atomicWrite(destination, bytes);
+  return destination;
+}
+
 function imageExtension(bytes) {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'png';
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'jpg';
@@ -231,7 +252,8 @@ export async function exportBackup(root) {
   const items = library.item.map(entry => entry.record);
   const outfits = library.outfit.map(entry => entry.record);
   const images = {};
-  for (const name of new Set([...items.flatMap(itemImages), ...outfits.flatMap(fittingImages)])) {
+  const backgrounds = (library.preferences.backgrounds ?? []).map(scene => scene.file);
+  for (const name of new Set([...items.flatMap(itemImages), ...outfits.flatMap(fittingImages), ...backgrounds])) {
     images[name] = (await readImage(root, name)).toString('base64');
   }
   return JSON.stringify({ format: 'outfit-designer-backup', version: 1, items, outfits, images, preferences: library.preferences });
@@ -250,6 +272,7 @@ export async function restoreBackup(root, json) {
     return [name, bytes];
   });
   const names = new Set(imageEntries.map(([name]) => name));
+  ensure((backup.preferences?.backgrounds ?? []).every(scene => names.has(scene.file)), 'Missing saved background image in backup.');
   const ids = new Set();
   for (const item of backup.items) {
     validate('item', item);

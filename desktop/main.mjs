@@ -4,7 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as store from './store.mjs';
-import { buildFittingPrompt, buildHairSplitPrompt, buildPrompt, requestImageEdit, requestModelImage } from './image-edits.mjs';
+import { buildFittingPrompt, buildHairSplitPrompt, buildPrompt, requestBackgroundImage, requestImageEdit, requestModelImage } from './image-edits.mjs';
 
 const directory = path.dirname(fileURLToPath(import.meta.url));
 let window;
@@ -15,7 +15,12 @@ let sessionApiKey = process.env.OPENAI_API_KEY?.trim() ?? '';
 function installMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
-    { label: 'File', submenu: [{ id: 'exit', label: 'Exit', click: () => app.quit() }] },
+    { label: 'File', submenu: [
+      { id: 'save-all', label: 'Save', accelerator: 'CommandOrControl+S',
+        click: () => { if (window && !window.isDestroyed()) window.webContents.send('outfit:save-all'); } },
+      { type: 'separator' },
+      { id: 'exit', label: 'Exit', click: () => app.quit() }
+    ] },
     { role: 'editMenu' },
     { role: 'viewMenu' },
     { role: 'windowMenu' }
@@ -109,6 +114,39 @@ async function saveMarkups(record, drafts) {
 handle('save', async (kind, record, revision, drafts) =>
   store.saveRecord(root, kind, kind === 'item' ? await saveMarkups(record, drafts) : record, revision));
 handle('deleteRecord', (kind, id, revision) => store.deleteRecord(root, kind, id, revision));
+handle('deleteImageVersion', async (record, revision, version, drafts) => {
+  const library = await store.openLibrary(root);
+  const saved = library.item.find(entry => entry.record.id === record.id);
+  if (!saved || saved.revision !== revision) throw new Error('This item changed on disk. Refresh before deleting a version.');
+  if (library.warnings.length) throw new Error('Resolve unreadable library records before deleting a version.');
+  const item = saved.record;
+  const file = version === 'cutout' ? item.cutout : item.edits?.find(edit => 'edit:' + edit.id === version)?.file;
+  if (!file) throw new Error('Choose a removable image version.');
+  const usedBy = library.outfit.filter(({ record }) =>
+    record.layers.some(layer => layer.itemId === item.id && layer.variant === version));
+  if (usedBy.length) throw new Error('Change or remove this image version in these saved outfits first: ' +
+    usedBy.map(({ record }) => record.name).join(', '));
+
+  const next = { ...record };
+  if (version === 'cutout') delete next.cutout;
+  else next.edits = item.edits.filter(edit => 'edit:' + edit.id !== version);
+  if (record.hair) {
+    next.hair = { ...record.hair };
+    for (const part of ['front', 'back']) {
+      if (next.hair[part] === version) delete next.hair[part];
+    }
+    if (!Object.keys(next.hair).length) delete next.hair;
+  }
+  const markupDrafts = { ...drafts };
+  if (![next.original, next.cutout, ...(next.edits ?? []).map(edit => edit.file)].includes(file)) {
+    const markups = { ...next.markups };
+    delete markups[file];
+    delete markupDrafts[file];
+    next.markups = markups;
+    if (next.hairSplitMarkup?.source === file) delete next.hairSplitMarkup;
+  }
+  return store.saveRecord(root, 'item', await saveMarkups(next, markupDrafts), revision);
+});
 handle('openProductLink', async value => {
   const url = URL.parse(value);
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
@@ -129,6 +167,7 @@ handle('pasteImage', async () => {
   }
   return null;
 });
+handle('exportFitting', (outfitId, fittingId) => store.exportFitting(root, outfitId, fittingId));
 handle('exportPng', async (name, bytes) => {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength > 30 * 1024 * 1024) throw new Error('Invalid PNG export.');
   const safeName = String(name).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim().slice(0, 100) || 'Outfit';
@@ -265,6 +304,55 @@ handle('createFittingModel', async (notes, image) => {
   return new Uint8Array(png);
 });
 
+handle('createFittingBackground', async (notes, file) => {
+  const source = file === undefined ? undefined : { image: await store.readImage(root, file), filename: file };
+  const png = await requestBackgroundImage({ apiKey: sessionApiKey, notes, source });
+  if (nativeImage.createFromBuffer(png).isEmpty()) throw new Error('OpenAI returned an unreadable background image.');
+  return store.addImage(root, png);
+});
+
+async function collectFittingDetails(visible, byId) {
+  const details = new Map();
+  for (const layer of visible) {
+    const item = byId.get(layer.itemId);
+    if (!item) continue;
+    const edited = item.edits?.find(edit => 'edit:' + edit.id === layer.variant)?.file;
+    const file = (layer.variant === 'cutout' ? item.cutout : edited) ?? item.original;
+    const name = item.name + (layer.hairPart ? ' (' + layer.hairPart + ' hair)' : '');
+    const labels = [item.name, ...(item.categories ?? [item.category])].join(' ');
+    const face = /\b(?:masks?|gasmasks?|respirators?|balaclavas?|veils?|face[ -]coverings?|face[ -]shields?)\b/i.test(labels);
+    details.set(JSON.stringify([file, name]), { file, name, face });
+  }
+  const photos = [];
+  for (const { file, name, face } of details.values()) {
+    const image = nativeImage.createFromBuffer(await store.readImage(root, file));
+    if (image.isEmpty()) throw new Error('The fitting reference for “' + name + '” could not be opened.');
+    const { width, height } = image.getSize();
+    const maxEdge = Math.max(width, height);
+    const thumbnail = maxEdge > 464 ? image.resize(width >= height ? { width: 464 } : { height: 464 }) : image;
+    photos.push({ name, face, thumbnail });
+  }
+  return photos;
+}
+
+function fittingDetailSheet(photos) {
+  const tile = 480;
+  const columns = Math.min(3, photos.length);
+  const width = tile * columns;
+  const height = tile * Math.ceil(photos.length / columns);
+  const pixels = Buffer.alloc(width * height * 4);
+  photos.forEach(({ thumbnail }, index) => {
+    const { width: w, height: h } = thumbnail.getSize();
+    const source = thumbnail.toBitmap();
+    const x = (index % columns) * tile + Math.floor((tile - w) / 2);
+    const y = Math.floor(index / columns) * tile + Math.floor((tile - h) / 2);
+    for (let row = 0; row < h; row++) {
+      source.copy(pixels, ((y + row) * width + x) * 4, row * w * 4, (row + 1) * w * 4);
+    }
+  });
+  return { image: nativeImage.createFromBitmap(pixels, { width, height }).toPNG(), columns };
+}
+
 handle('generateFitting', async (id, revision, request) => {
   if (!sessionApiKey) throw new Error('Connect an OpenAI API key first.');
   const { model, background, notes, outfitImage, modelImage, backgroundImage } = request;
@@ -287,28 +375,23 @@ handle('generateFitting', async (id, revision, request) => {
   if (!visible.length) throw new Error('Add a visible garment to this outfit first.');
   const byId = new Map(library.item.map(entry => [entry.record.id, entry.record]));
   const items = [...new Set(visible.map(layer => byId.get(layer.itemId)?.name).filter(Boolean))].join(', ').slice(0, 3000);
-  const faceCoverings = new Map();
-  for (const layer of visible) {
-    const item = byId.get(layer.itemId);
-    if (!item) continue;
-    const labels = [item.name, ...(item.categories ?? [item.category])].join(' ');
-    if (!/\b(?:masks?|gasmasks?|respirators?|balaclavas?|veils?|face[ -]coverings?|face[ -]shields?)\b/i.test(labels)) continue;
-    const edited = item.edits?.find(edit => 'edit:' + edit.id === layer.variant)?.file;
-    const file = (layer.variant === 'cutout' ? item.cutout : edited) ?? item.original;
-    faceCoverings.set(file, item.name);
-  }
+  const details = await collectFittingDetails(visible, byId);
   const detailNames = [];
-  // Keep the multipart request compact. The collage still includes every visible layer.
-  for (const [file, name] of [...faceCoverings].slice(0, 8)) {
-    const photo = nativeImage.createFromBuffer(await store.readImage(root, file));
-    if (photo.isEmpty()) continue;
-    const { width, height } = photo.getSize();
-    const detail = Math.max(width, height) > 768 ? photo.resize(width >= height ? { width: 768 } : { height: 768 }) : photo;
-    references.push({ image: detail.toPNG(), filename: 'face-covering-' + (detailNames.length + 1) + '.png' });
+  const masks = details.filter(detail => detail.face).slice(0, 8);
+  for (const { name, thumbnail } of masks) {
+    references.push({ image: thumbnail.toPNG(), filename: 'face-covering-' + (detailNames.length + 1) + '.png' });
     detailNames.push(name);
   }
+  const sheetItems = details.filter(detail => !masks.includes(detail));
+  const itemSheets = [];
+  for (let offset = 0; offset < sheetItems.length; offset += 9) {
+    const photos = sheetItems.slice(offset, offset + 9);
+    const { image, columns } = fittingDetailSheet(photos);
+    references.push({ image, filename: 'item-details-' + (itemSheets.length + 1) + '.png' });
+    itemSheets.push({ columns, names: photos.map(({ name }) => name) });
+  }
   const prompt = buildFittingPrompt({
-    notes, hasBackground: Boolean(backgroundImage), mannequin: model === 'mannequin', items, faceCoverings: detailNames
+    notes, hasBackground: Boolean(backgroundImage), mannequin: model === 'mannequin', items, faceCoverings: detailNames, itemSheets
   });
   const png = await requestImageEdit({
     apiKey: sessionApiKey, image: modelImage, filename: 'model.jpg', references, prompt,
@@ -326,7 +409,7 @@ handle('generateFitting', async (id, revision, request) => {
   }, entry.revision);
 });
 
-handle('reviseFitting', async (id, revision, fittingId, notes) => {
+handle('reviseFitting', async (id, revision, fittingId, notes, markup) => {
   if (!sessionApiKey) throw new Error('Connect an OpenAI API key first.');
   if (typeof notes !== 'string' || !notes.trim() || notes.length > 8000) {
     throw new Error('Describe the changes in 1 to 8,000 characters.');
@@ -337,9 +420,22 @@ handle('reviseFitting', async (id, revision, fittingId, notes) => {
   const source = entry.record.fittings?.find(fitting => fitting.id === fittingId);
   if (!source) throw new Error('Choose a saved fitting preview.');
   const image = await store.readImage(root, source.file);
+  if (markup !== undefined) {
+    if (!(markup instanceof Uint8Array) || !markup.byteLength || markup.byteLength > 20 * 1024 * 1024) {
+      throw new Error('Invalid fitting preview pen marks.');
+    }
+    const marked = nativeImage.createFromBuffer(Buffer.from(markup));
+    const size = nativeImage.createFromBuffer(image).getSize();
+    const overlaySize = marked.getSize();
+    if (marked.isEmpty() || size.width !== overlaySize.width || size.height !== overlaySize.height) {
+      throw new Error('Pen marks must match the selected fitting preview.');
+    }
+  }
   const png = await requestImageEdit({
-    apiKey: sessionApiKey, image, filename: source.file, background: 'opaque', size: '1024x1536',
-    prompt: 'Edit this exact fitting preview according to the requested changes below. Preserve the model, clothing, composition, lighting, and background wherever the request does not call for changes. Return the revised image.\n\nRequested changes:\n' + notes.trim()
+    apiKey: sessionApiKey, image, filename: source.file, markup, background: 'opaque', size: '1024x1536',
+    prompt: 'Edit this exact fitting preview according to the requested changes below. Preserve the model, clothing, composition, lighting, and background wherever the request does not call for changes. Return the revised image.' +
+      (markup ? ' Use the colored pen marks to locate the areas described by the instructions. Omit all pen marks from the output.' : '') +
+      '\n\nRequested changes:\n' + notes.trim()
   });
   if (nativeImage.createFromBuffer(png).isEmpty()) throw new Error('OpenAI returned an unreadable fitting image.');
   const fitting = {

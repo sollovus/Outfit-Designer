@@ -1,16 +1,20 @@
 import { useState } from 'react';
 import type { MeasurementGroup } from './model';
 
-export function Measurements({ groups, busy, save }: {
+export function Measurements({ groups, draft, change, busy, save }: {
   groups: MeasurementGroup[]; busy: boolean; save(groups: MeasurementGroup[]): void;
+  draft: MeasurementGroup[]; change(groups: MeasurementGroup[] | null): void;
 }) {
-  const [draft, setDraft] = useState(groups);
   const [selected, setSelected] = useState(groups[0]?.id ?? '');
   const group = draft.find(entry => entry.id === selected);
   const dirty = JSON.stringify(groups) !== JSON.stringify(draft);
 
+  function setDraft(entries: MeasurementGroup[]) {
+    change(JSON.stringify(entries) === JSON.stringify(groups) ? null : entries);
+  }
+
   function update(change: Partial<MeasurementGroup>) {
-    setDraft(entries => entries.map(entry => entry.id === selected ? { ...entry, ...change } : entry));
+    setDraft(draft.map(entry => entry.id === selected ? { ...entry, ...change } : entry));
   }
 
   return <section className="workspace wardrobe" inert={busy}>

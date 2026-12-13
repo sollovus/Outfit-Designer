@@ -1,20 +1,43 @@
 import { imageOptions } from './cutout';
 import { desktop } from './model';
-import type { Item, Outfit, Silhouette } from './model';
+import type { Item, Layer, Outfit, Silhouette } from './model';
 import { verticalScale } from './layer-transforms';
 
 const silhouettes = {
   male: new URL('./assets/male.png', import.meta.url).href,
   female: new URL('./assets/female.png', import.meta.url).href
 };
-export const silhouetteInset = { x: 6, y: 4 };
+export const silhouetteLayerId = 'silhouette';
+const silhouetteSize = { width: 88, height: 92 };
 export const layerSizePercent = (scale: number) => scale * 0.43;
+export function silhouetteTransform(silhouette: Silhouette): Layer {
+  return {
+    id: silhouetteLayerId, itemId: '', variant: 'original', hidden: false,
+    x: silhouette.x ?? 50, y: silhouette.y ?? 50, scale: silhouette.scale ?? 100,
+    scaleY: silhouette.scaleY, rotation: silhouette.rotation ?? 0, locked: silhouette.locked, mirrored: silhouette.mirrored
+  };
+}
+
+export function layerDimensions(layer: Layer) {
+  return layer.id === silhouetteLayerId
+    ? { width: silhouetteSize.width * layer.scale / 100, height: silhouetteSize.height * verticalScale(layer) / 100 }
+    : { width: layerSizePercent(layer.scale), height: layerSizePercent(verticalScale(layer)) };
+}
 export function outfitArtboard(outfit: Outfit) {
   return outfit.artboard ?? { width: 760, height: 920 };
 }
 
 export function silhouetteUrl(shape: Silhouette['shape']) {
   return silhouettes[shape];
+}
+
+export function layerStack(outfit: Outfit): (Outfit['layers'][number] | null)[] {
+  if (!outfit.silhouette) return [...outfit.layers];
+  return [
+    ...outfit.layers.filter(layer => layer.behindSilhouette),
+    null,
+    ...outfit.layers.filter(layer => !layer.behindSilhouette)
+  ];
 }
 
 function fit(context: CanvasRenderingContext2D, image: ImageBitmap | HTMLCanvasElement, width: number, height: number) {
@@ -48,10 +71,15 @@ export async function composePng(outfit: Outfit, items: Item[], width: number, h
     context.restore();
     bitmap.close();
   }
-  if (outfit.silhouette) {
-    for (const layer of outfit.layers.filter(layer => layer.behindSilhouette)) await drawLayer(layer);
+  for (const layer of layerStack(outfit)) {
+    if (layer) {
+      await drawLayer(layer);
+      continue;
+    }
+    const silhouette = outfit.silhouette!;
+    const transform = silhouetteTransform(silhouette);
     const image = new Image();
-    image.src = silhouetteUrl(outfit.silhouette.shape);
+    image.src = silhouetteUrl(silhouette.shape);
     await image.decode();
     const mask = document.createElement('canvas');
     mask.width = image.naturalWidth;
@@ -59,14 +87,15 @@ export async function composePng(outfit: Outfit, items: Item[], width: number, h
     const maskContext = mask.getContext('2d')!;
     maskContext.drawImage(image, 0, 0);
     maskContext.globalCompositeOperation = 'source-in';
-    maskContext.fillStyle = outfit.silhouette.color;
+    maskContext.fillStyle = silhouette.color;
     maskContext.fillRect(0, 0, mask.width, mask.height);
     context.save();
-    context.translate(w / 2, h / 2);
-    fit(context, mask, w * (1 - 2 * silhouetteInset.x / 100), h * (1 - 2 * silhouetteInset.y / 100));
+    context.translate(w * transform.x / 100, h * transform.y / 100);
+    context.rotate(transform.rotation * Math.PI / 180);
+    context.scale(transform.scale / 100 * (transform.mirrored ? -1 : 1), verticalScale(transform) / 100);
+    fit(context, mask, w * silhouetteSize.width / 100, h * silhouetteSize.height / 100);
     context.restore();
   }
-  for (const layer of outfit.layers.filter(layer => !outfit.silhouette || !layer.behindSilhouette)) await drawLayer(layer);
   const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => {
     if (blob) resolve(blob);
     else reject(new Error('Could not export the canvas.'));

@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+## 1.2.0
+
+- Added seven-color pen notes to fitting preview edits.
+
+- Sent fitting previews individual garment details alongside the outfit layout and moved resize and rotate handles above the canvas artwork.
+
+- Enlarged the Main and Trim color swatches in the wardrobe image editor.
+
+- Saved AI-generated backgrounds alongside the presets and added controls to edit or delete them.
+
+- Added an AI background prompt for generating a custom Fitting Room scene.
+
+- Added clearer reasons and request IDs for failed OpenAI image requests.
+
+- Added canvas movement, resizing, and locking to the silhouette layer.
+
+- Added a reorderable silhouette row to the outfit layer stack, with matching canvas and PNG export stacking.
+
+- New hair variants inherit the source item's front and back hair images.
+
+- Added wardrobe item colors to Missing pieces and the Shopping list in the Purchase Planner.
+
+- Fitting PNG exports now save directly to the Renders folder in the selected data folder.
+
+- Added independent expand and collapse controls to wardrobe categories.
+
+- Added File → Save and Ctrl+S (Command+S on macOS) to save pending wardrobe edits, the open outfit, and measurement changes together.
+
+- Added deletion for alternate wardrobe image versions, with protection for versions used in saved outfits.
+
 ## 1.1.0
 
 - Added a prompt to generate new Fitting Room models, edit the selected model, and export the result as PNG.

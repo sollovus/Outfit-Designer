@@ -29,7 +29,8 @@ export type Layer = {
   hairPart?: HairPart;
   behindSilhouette?: boolean;
 };
-export type Silhouette = { shape: 'male' | 'female'; color: string };
+export type Silhouette = { shape: 'male' | 'female'; color: string } &
+  Partial<Pick<Layer, 'x' | 'y' | 'scale' | 'scaleY' | 'rotation' | 'locked' | 'mirrored'>>;
 export type FittingModel = 'mannequin' | 'goth' | 'custom';
 export type FittingBackground = 'studio' | 'snow' | 'forest' | 'factory' | 'balcony' | 'beach' | 'custom';
 export type Fitting = {
@@ -46,7 +47,8 @@ export type Outfit = {
 };
 export type Entry<T> = { record: T; revision: string };
 export type MeasurementGroup = { id: string; name: string; notes: string };
-export type Preferences = { categories: string[]; swatches?: string[]; stores?: string[]; measurements: MeasurementGroup[]; shopping: string[] };
+export type SavedBackground = { id: string; name: string; file: string };
+export type Preferences = { categories: string[]; swatches?: string[]; stores?: string[]; measurements: MeasurementGroup[]; shopping: string[]; backgrounds?: SavedBackground[] };
 export type Library = {
   root: string; item: Entry<Item>[]; outfit: Entry<Outfit>[]; warnings: string[];
   preferences: Preferences; preferencesRevision: string | null;
@@ -58,6 +60,7 @@ type Desktop = {
   pickImages(): Promise<{ name: string; bytes: Uint8Array<ArrayBuffer> }[]>;
   pasteImage(): Promise<Uint8Array<ArrayBuffer> | null>;
   exportPng(name: string, bytes: Uint8Array<ArrayBuffer>): Promise<boolean>;
+  exportFitting(outfitId: string, fittingId: string): Promise<string>;
   openProductLink(url: string): Promise<void>;
   savePreferences(record: Preferences, revision: string | null): Promise<{ revision: string }>;
   addImage(bytes: Uint8Array<ArrayBuffer>): Promise<string>;
@@ -65,6 +68,8 @@ type Desktop = {
   save(kind: 'item', record: Item, revision: string | null, markups?: MarkupDraft): Promise<Entry<Item> | { conflict: string }>;
   save(kind: 'outfit', record: Outfit, revision: string | null): Promise<Entry<Outfit> | { conflict: string }>;
   deleteRecord(kind: 'item' | 'outfit', id: string, revision: string): Promise<void>;
+  deleteImageVersion(record: Item, revision: string, version: Variant, drafts: MarkupDraft): Promise<Entry<Item> | { conflict: string }>;
+  onSaveAll(callback: () => void): () => void;
   exportBackup(): Promise<boolean>;
   restoreBackup(): Promise<Library | null>;
   aiStatus(): Promise<boolean>;
@@ -74,7 +79,8 @@ type Desktop = {
     drafts?: MarkupDraft): Promise<Entry<Item> | { conflict: string }>;
   generateFitting(outfitId: string, revision: string, request: FittingRequest): Promise<Entry<Outfit> | { conflict: string }>;
   createFittingModel(notes: string, image?: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>>;
-  reviseFitting(outfitId: string, revision: string, fittingId: string, notes: string): Promise<Entry<Outfit> | { conflict: string }>;
+  createFittingBackground(notes: string, source?: string): Promise<string>;
+  reviseFitting(outfitId: string, revision: string, fittingId: string, notes: string, markup?: Uint8Array<ArrayBuffer>): Promise<Entry<Outfit> | { conflict: string }>;
 };
 
 export const desktop = (globalThis as typeof globalThis & { outfitDesigner?: Desktop }).outfitDesigner!;

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { composePng } from './canvas-export';
 import { desktop } from './model';
-import type { Entry, Fitting, FittingBackground, FittingModel, FittingRequest, Item, Outfit } from './model';
+import { Markup } from './Markup';
+import type { Entry, Fitting, FittingBackground, FittingModel, FittingRequest, Item, Outfit, SavedBackground } from './model';
 
 const modelPictures = {
   mannequin: new URL('./assets/fitting/mannequin.jpg', import.meta.url).href,
@@ -55,12 +56,13 @@ async function toJpeg(url: string) {
 
 type Props = {
   outfits: Entry<Outfit>[]; items: Item[]; preferredId: string; active: boolean; busy: boolean; aiConnected: boolean;
+  backgrounds: SavedBackground[]; saveBackgrounds(backgrounds: SavedBackground[]): Promise<void>;
   connect(): void; generate(entry: Entry<Outfit>, prepare: () => Promise<FittingRequest>): Promise<Fitting | undefined>;
-  revise(entry: Entry<Outfit>, preview: Fitting, notes: string): Promise<Fitting | undefined>;
+  revise(entry: Entry<Outfit>, preview: Fitting, notes: string, markup?: Uint8Array<ArrayBuffer>): Promise<Fitting | undefined>;
   run(action: () => Promise<void>): Promise<void>;
 };
 
-export function FittingRoom({ outfits, items, preferredId, active, busy, aiConnected, connect, generate, revise, run }: Props) {
+export function FittingRoom({ outfits, items, preferredId, active, busy, aiConnected, backgrounds, saveBackgrounds, connect, generate, revise, run }: Props) {
   const [outfitId, setOutfitId] = useState('');
   const [model, setModel] = useState<FittingModel>('mannequin');
   const [background, setBackground] = useState<FittingBackground>('studio');
@@ -69,11 +71,14 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
   const [createdModel, setCreatedModel] = useState<File>();
   const [modelNotes, setModelNotes] = useState('');
   const [backgroundUpload, setBackgroundUpload] = useState<File>();
+  const [backgroundNotes, setBackgroundNotes] = useState('');
   const [savedModel, setSavedModel] = useState<string>();
   const [savedBackground, setSavedBackground] = useState<string>();
   const [resultId, setResultId] = useState('');
   const [editNotes, setEditNotes] = useState('');
-  const [exported, setExported] = useState('');
+  const [annotating, setAnnotating] = useState(false);
+  const [penMarks, setPenMarks] = useState<Uint8Array<ArrayBuffer> | null>(null);
+  const [exported, setExported] = useState<{ id: string; path: string }>();
   const entry = outfits.find(entry => entry.record.id === outfitId);
   const history = entry?.record.fittings ?? [];
   const result = history.find(fitting => fitting.id === resultId);
@@ -82,6 +87,8 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
   const resultPreview = usePicture(undefined, result?.file);
   const modelSource = model === 'custom' ? modelPreview : modelPictures[model];
   const sceneSource = background === 'custom' ? backgroundPreview : background === 'studio' ? '' : scenes[background].url;
+  const selectedScene = background === 'custom' && !backgroundUpload
+    ? backgrounds.find(scene => scene.file === savedBackground) : undefined;
   const visible = entry?.record.layers.filter(layer => !layer.hidden) ?? [];
 
   function loadSettings(fitting?: Fitting) {
@@ -94,6 +101,8 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
     setBackgroundUpload(undefined);
     setResultId(fitting?.id ?? '');
     setEditNotes('');
+    setAnnotating(false);
+    setPenMarks(null);
   }
 
   function selectOutfit(id: string) {
@@ -122,16 +131,21 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
       ]);
       return { model, background, notes, outfitImage, modelImage, backgroundImage };
     });
-    if (result) loadSettings(result);
+    if (result) {
+      loadSettings(result);
+      if (selectedScene) selectBackground(selectedScene);
+    }
   }
 
   async function editPreview() {
     if (!entry || !result || !editNotes.trim()) return;
     if (!aiConnected) { connect(); return; }
-    const edited = await revise(entry, result, editNotes.trim());
+    const edited = await revise(entry, result, editNotes.trim(), penMarks ?? undefined);
     if (edited) {
       setResultId(edited.id);
       setEditNotes('');
+      setAnnotating(false);
+      setPenMarks(null);
     }
   }
 
@@ -151,6 +165,25 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
       setCreatedModel(photo);
       useCreatedModel(photo);
       setModelNotes('');
+    });
+  }
+
+  function selectBackground(scene: SavedBackground) {
+    setBackgroundUpload(undefined);
+    setSavedBackground(scene.file);
+    setBackground('custom');
+  }
+
+  async function createBackground(scene?: SavedBackground) {
+    if (!backgroundNotes.trim()) return;
+    if (!aiConnected) { connect(); return; }
+    await run(async () => {
+      const notes = backgroundNotes.trim();
+      const file = await desktop.createFittingBackground(notes, scene?.file);
+      const next = scene ? { ...scene, file } : { id: crypto.randomUUID(), name: notes.replace(/\s+/g, ' ').slice(0, 80), file };
+      await saveBackgrounds(scene ? backgrounds.map(entry => entry.id === scene.id ? next : entry) : [...backgrounds, next]);
+      selectBackground(next);
+      setBackgroundNotes('');
     });
   }
 
@@ -197,13 +230,36 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
             onClick={() => setBackground(id as keyof typeof scenes)}>
             <img src={scene.url} alt="" /><span>{scene.name}</span>
           </button>)}
-        <button aria-pressed={background === 'custom'} className={background === 'custom' ? 'active' : ''}
-          onClick={() => setBackground('custom')}>Upload a background</button>
+        {backgrounds.map(scene => <button type="button" key={scene.id} title={scene.name}
+          aria-pressed={selectedScene?.id === scene.id} className={selectedScene?.id === scene.id ? 'active' : ''}
+          onClick={() => selectBackground(scene)}>{scene.name}</button>)}
+        <button aria-pressed={background === 'custom' && !selectedScene} className={background === 'custom' && !selectedScene ? 'active' : ''}
+          onClick={() => { setSavedBackground(undefined); setBackground('custom'); }}>Upload a background</button>
       </div>
-      {background === 'custom' && <label>Your background photo<input type="file" accept="image/png,image/jpeg,image/webp"
-        onChange={event => { const photo = event.target.files?.[0]; if (photo) {setBackgroundUpload(photo); setSavedBackground(undefined);} }} />
+      <label>Background prompt<textarea maxLength={8000} rows={3} value={backgroundNotes}
+        placeholder="An empty rooftop garden at dusk with warm string lights."
+        onChange={event => setBackgroundNotes(event.target.value)} /></label>
+      <div className="actions">
+        <button type="button" disabled={!backgroundNotes.trim()} onClick={() => void createBackground()}>Generate background</button>
+        {selectedScene && <>
+          <button type="button" disabled={!backgroundNotes.trim()} onClick={() => void createBackground(selectedScene)}>Edit selected background</button>
+          <button type="button" onClick={() => {
+            if (!window.confirm('Delete the saved background “' + selectedScene.name + '”?')) return;
+            void run(async () => {
+              await saveBackgrounds(backgrounds.filter(scene => scene.id !== selectedScene.id));
+              setSavedBackground(undefined);
+              setBackground('studio');
+            });
+          }}>Delete background</button>
+        </>}
+      </div>
+      <p className="muted">Generating or editing a background uses one paid OpenAI request.</p>
+      {background === 'custom' && <>
+        {!selectedScene && <label>Your background photo<input type="file" accept="image/png,image/jpeg,image/webp"
+          onChange={event => { const photo = event.target.files?.[0]; if (photo) {setBackgroundUpload(photo); setSavedBackground(undefined);} }} />
+        </label>}
         {backgroundPreview && <img className="uploaded-reference" src={backgroundPreview} alt="Selected background reference" />}
-      </label>}
+      </>}
 
       <label>Pose and scene direction<textarea maxLength={8000} rows={5} value={notes}
         placeholder="Full-body shot, one hand on hip, looking past the camera. Soft overcast light."
@@ -220,21 +276,28 @@ export function FittingRoom({ outfits, items, preferredId, active, busy, aiConne
           {modelNames[fitting.model]} · {fitting.background === 'studio' ? 'Studio / prompt' : fitting.background === 'custom' ? 'Custom background' : scenes[fitting.background].name} · {history.length-index}{fitting.editNotes ? ' · Edited' : ''}
         </option>)}
       </select></label>}
-      {resultPreview && result ? <><img src={resultPreview} alt="Generated outfit fitting preview" />
+      {resultPreview && result ? <>
+        <button type="button" aria-expanded={annotating} onClick={() => setAnnotating(open => !open)}>
+          {annotating ? 'Close pen notes' : 'Draw pen notes'}
+        </button>
+        {annotating ? <Markup key={result.id} file={result.file} draft={penMarks} onChange={setPenMarks} /> :
+          <img src={resultPreview} alt="Generated outfit fitting preview" />}
         {result.editNotes && <p className="muted">Requested edit: {result.editNotes}</p>}
         <label>Changes to this preview<textarea maxLength={8000} rows={4} value={editNotes}
-          placeholder="Make the lighting softer and turn the model slightly to the left."
+          placeholder="Soften the lighting. Red circle: change the collar."
           onChange={event => setEditNotes(event.target.value)} /></label>
         <button type="button" className="primary" disabled={busy || !editNotes.trim()} onClick={() => void editPreview()}>
           Apply changes to preview
         </button>
         <p className="muted">One paid OpenAI request per edit. Earlier versions stay in Saved previews.</p>
         <button onClick={() => void run(async () => {
-          if (result && entry && await desktop.exportPng(entry.record.name + ' - fitting', await desktop.readImage(result.file))) {
-            setExported(result.id);
-          }
+          if (!entry) return;
+          const path = await desktop.exportFitting(entry.record.id, result.id);
+          setExported({ id: result.id, path });
         })}>Export fitting as PNG</button>
-        {exported === resultId && <p className="muted" role="status">Fitting PNG exported.</p>}
+        {exported?.id === resultId && <p className="muted" role="status" style={{ overflowWrap: 'anywhere' }}>
+          Saved to {exported.path}
+        </p>}
       </> : <p className="muted">Your generated preview will appear here.</p>}
     </div>
   </section>;

@@ -19,8 +19,9 @@ export function ItemSearch({ search, onChange, categories, label }: {
   </div>;
 }
 
-export function WardrobeTree({ items, search, selected, card }: {
+export function WardrobeTree({ items, search, selected, card, collapsed, toggleCategory }: {
   items: Item[]; search: Search; selected: string; card(item: Item): ReactNode;
+  collapsed: ReadonlySet<string>; toggleCategory(category: string): void;
 }) {
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const byId = new Map(items.map(item => [item.id, item]));
@@ -47,8 +48,12 @@ export function WardrobeTree({ items, search, selected, card }: {
   return <div className="wardrobe-tree">
     {!sections.size && <p className="muted">{items.length ? 'No items match this search.' : 'No wardrobe items yet.'}</p>}
     {[...sections].sort(([a], [b]) => a.localeCompare(b)).map(([category, groups]) => <section key={category}>
-      <h2>{category}</h2>
-      {groups.sort((a, b) => a.base.name.localeCompare(b.base.name)).map(({ base, children, matches }) => {
+      <h2><button type="button" className="category-toggle" aria-expanded={!collapsed.has(category)}
+        onClick={() => toggleCategory(category)}>
+        <span aria-hidden="true">{collapsed.has(category) ? '▸' : '▾'}</span>
+        {category}
+      </button></h2>
+      {!collapsed.has(category) && groups.sort((a, b) => a.base.name.localeCompare(b.base.name)).map(({ base, children, matches }) => {
         const expanded = opened[base.id] ?? (!matches || Boolean(search.query.trim()) || children.some(child => child.id === selected));
         return <div className="item-family" key={base.id}>
           <div className="family-root">

@@ -66,12 +66,15 @@ test('builds garment extraction and two-color prompts with Markdown notes', () =
 
 test('uses one fitting request with the model, outfit, scene and mask detail in order', async () => {
   const prompt = buildFittingPrompt({ notes: 'Side pose at dusk', hasBackground: true, mannequin: true,
-    items: 'Corset, boots, Black gasmask', faceCoverings: ['Black gasmask'] });
+    items: 'Bolero, hair, Black gasmask', faceCoverings: ['Black gasmask'],
+    itemSheets: [{ columns: 2, names: ['Puffed Bolero', 'Long hair'] }] });
   assert.match(prompt, /Reference 1 is the subject/);
   assert.match(prompt, /Reference 2 is a wardrobe collage/);
   assert.match(prompt, /Reference 3 is the selected location/);
   assert.match(prompt, /Reference 4 shows the required face covering "Black gasmask"/);
   assert.match(prompt, /takes precedence over showing the facial features/);
+  assert.match(prompt, /Reference 5 is an item detail sheet with 2 columns.*Puffed Bolero.*Long hair/);
+  assert.match(prompt, /preserve a bolero’s puffed shoulders even when hair overlaps them/);
   assert.match(buildFittingPrompt({ notes: '', hasBackground: false, faceCoverings: ['Veil'] }),
     /Reference 3 shows the required face covering "Veil"/);
   assert.match(prompt, /featureless fashion mannequin/);
@@ -80,12 +83,12 @@ test('uses one fitting request with the model, outfit, scene and mask detail in 
   const result = await requestImageEdit({
     apiKey: 'test-only', image: png, filename: 'model.jpg',
     references: [{ image: png, filename: 'outfit.png' }, { image: png, filename: 'background.jpg' },
-      { image: png, filename: 'face-covering-1.png' }],
+      { image: png, filename: 'face-covering-1.png' }, { image: png, filename: 'item-details-1.png' }],
     background: 'opaque', size: '1024x1536', prompt
   }, async (_url, request) => {
     calls++;
     assert.deepEqual(request.body.getAll('image[]').map(file => file.name),
-      ['model.jpg', 'outfit.png', 'background.jpg', 'face-covering-1.png']);
+      ['model.jpg', 'outfit.png', 'background.jpg', 'face-covering-1.png', 'item-details-1.png']);
     assert.equal(request.body.get('background'), 'opaque');
     assert.equal(request.body.get('size'), '1024x1536');
     assert.equal(request.body.get('n'), '1');
@@ -113,4 +116,20 @@ test('sends the image as a multipart edit with transparent PNG output', async ()
     { apiKey: 'test-only', image: png, filename: 'item.png', prompt: 'Isolate garment' },
     async () => Response.json({}, { status: 429 })
   ), /rate or quota limit/);
+});
+
+test('reports actionable image errors with a request ID and redacts credentials', async () => {
+  const request = { apiKey: 'sk-test-secret123', image: png, filename: 'item.png', prompt: 'Isolate garment' };
+  const fail = (status, error) => requestImageEdit(request, async () =>
+    Response.json({ error }, { status, headers: { 'x-request-id': 'req_test123' } }));
+  await assert.rejects(fail(400, { code: 'moderation_blocked', moderation_details: { moderation_stage: 'output' } }),
+    /blocked the generated image.*req_test123/);
+  await assert.rejects(fail(429, { type: 'insufficient_quota', code: 'project_spend_limit_exceeded' }), /project reached its spending limit/);
+  await assert.rejects(fail(429, { code: 'rate_limit_exceeded' }), /Too many requests/);
+  await assert.rejects(fail(400, { message: 'Image dimensions are invalid. ' + request.apiKey }), error => {
+    assert.match(error.message, /Image dimensions are invalid.*\[redacted\].*req_test123/);
+    assert.doesNotMatch(error.message, /secret123/);
+    return true;
+  });
+  await assert.rejects(requestImageEdit(request, async () => Response.json({ data: [] })), /returned no image data/);
 });

@@ -28,7 +28,15 @@ Use **Export backup** to write a portable `.outfit-backup` file. **Restore backu
 
 OpenAI bills image requests separately. An explicit AI action sends the source photo and relevant instructions to OpenAI. Image versions and edit notes stay with your wardrobe and are included in portable backups. The key is held outside wardrobe files and backups.
 
+When an image request fails, the app shows the available reason and includes the OpenAI request ID when provided.
+
+Select an alternate image in **Image version** and click **Delete version** to remove it. The original and versions used by saved outfits are protected.
+
 ## Organize outfits and purchases
+
+Use **File → Save** or **Ctrl+S** (**Command+S** on macOS) to save pending wardrobe drafts, the open outfit, and measurement changes together.
+
+Click a category heading in the Wardrobe sidebar to collapse or expand its items.
 
 - Click **Paste photo** or use Ctrl+V on Windows and Linux, or Command+V on macOS, to import a copied image in Wardrobe. Use **Add category** and the category checkboxes to file an item under several names. Enter color names in **Colors** so they are searchable.
 - Use **Add an Item Variant** to create a separate purchasable entry from the selected image version. Expand the base item in the category list to see its variants and their purchase statuses.
@@ -42,11 +50,16 @@ OpenAI bills image requests separately. An explicit AI action sends the source p
 - In **Wardrobe**, use **Eraser brush** to remove part of an image. Adjust **Brush size**, then **Save erased copy** to keep the original and create a transparent image version. **Add store** saves names in the library's Store dropdown. New product variants inherit their product link.
 - To set up hair, categorize one wardrobe item as **Hair**. With a source photo selected, open **Split hair with AI**, mark the front hair in red and the back hair in blue, then click **Generate front and back**. One OpenAI image edit returns a transparent sheet that the app saves as two aligned layers. You can also assign or upload separate images under **Hair layers**. **Add hair layers** places them separately on the outfit, with the back behind the silhouette by default. Both layers count as one purchase.
 - Use **File → Exit** to close the app. If a draft or operation is still open, choose **Keep editing** to return to it or **Exit without saving** to close.
-- Use **Open product** in Purchase planner to open the item's saved link in your browser. **Mark as purchased** updates the shopping list. Saved Owned and Ordered items appear as Purchased.
+- New hair variants inherit both assigned hair images. Changing a hair assignment on a variant affects that variant.
+- Drag **Silhouette** in the outfit's **Layers** list to change which items appear in front of it. The saved outfit and PNG export use the same order.
+- Select **Silhouette** in **Layers** to move it on the canvas or resize it with the corner handle. Use its lock button to prevent changes.
+- In Purchase Planner, **Colors** shows the saved wardrobe colors for each item or variant. Use **Open product** to open the item's saved link in your browser. **Mark as purchased** updates the shopping list. Saved Owned and Ordered items appear as Purchased.
 - In **Measurements**, add or delete groups, or type your measurements and click **Save measurements**.
 - **Delete item** and **Delete outfit** move the saved records into `Deleted` within the data folder. Remove an item's outfit references and delete any child variants before deleting the base item. Photos stay in the library so archived records and any shared images remain recoverable.
 
 ## Virtual fitting room
+
+Use **Background prompt** and **Generate background** to save a custom scene alongside the preset backgrounds. Select a saved scene and describe changes in the same prompt to **Edit selected background**, or choose **Delete background** to remove it from the choices. Generation and editing each use one paid OpenAI request. Saved scenes are included in portable backups.
 
 Under **Model prompt**, describe a model and choose **Generate new model**, or choose **Edit selected model** to start from the selected preset, upload, or AI model. The result becomes the active custom model. Export the AI model as a PNG to reuse it later, or generate a fitting to save it with that preview.
 
@@ -54,10 +67,10 @@ Under **Model prompt**, describe a model and choose **Generate new model**, or c
 2. Choose the mannequin, the goth model, or **Your own photo**. For an uploaded model, a clear full-body photo gives the image model a more complete reference.
 3. Choose one of the five included backgrounds, use **Studio / prompt**, or upload a background photo.
 4. Describe the pose, lighting, or scene in **Pose and scene direction**. Click **Generate fitting preview** to make one portrait.
-5. To refine a result, type in **Changes to this preview** and click **Apply changes to preview**. Each edit sends the selected preview and your prompt in one paid request and saves a separate version.
-6. Use **Saved previews** to revisit a result or **Export fitting as PNG** to save a shareable copy.
+5. To refine a result, use **Draw pen notes** to mark areas in any of seven colors, then describe what to change in **Changes to this preview** and click **Apply changes to preview**. Each edit sends the preview, prompt, and any marks in one paid request and saves a separate version.
+6. Use **Saved previews** to revisit a result or **Export fitting as PNG** to save a shareable copy in **Renders** inside your selected data folder.
 
-The initial generation sends the model photo, garment collage, and optional scene photo to OpenAI. Generation and follow-up edits use your API credits. Previews, prompts, and any custom reference photos are saved with the outfit and included in portable backups. Bundled references were created with the image generation tool. They depict fictional models and five empty portrait-format locations.
+The initial generation sends the model photo, outfit layout, isolated images of the visible outfit layers, and optional scene photo to OpenAI. The isolated images show details that overlap in the outfit layout. Generation and follow-up edits use your API credits. Previews, prompts, and any custom reference photos are saved with the outfit and included in portable backups. Bundled references were created with the image generation tool. They depict fictional models and five empty portrait-format locations.
 
 ## Architecture
 

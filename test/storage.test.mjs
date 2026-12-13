@@ -154,10 +154,13 @@ test('portable backups restore fitting previews and custom references', async ()
     };
     const outfit = { id: randomUUID(), name: 'Fitting history', layers: [], fittings: [fitting] };
     await saveRecord(root, 'outfit', outfit, null);
+    const scene = { id: randomUUID(), name: 'Rainy rooftop', file: await addImage(root, png) };
+    await savePreferences(root, { categories: [], measurements: [], shopping: [], backgrounds: [scene] }, null);
     const restored = await restoreBackup(root, await exportBackup(root));
     const library = await openLibrary(restored);
     assert.deepEqual(library.outfit[0].record.fittings, [fitting]);
-    for (const name of [file, modelFile, backgroundFile]) {
+    assert.deepEqual(library.preferences.backgrounds, [scene]);
+    for (const name of [file, modelFile, backgroundFile, scene.file]) {
       assert.deepEqual(await readFile(path.join(restored, 'Wardrobes', 'Images', name)), png);
     }
   } finally {
