@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.4.0
+
+- Added Windows x64 setup, macOS disk images for Apple silicon and Intel, and Linux x64 DEB and AppImage downloads.
+
+- Added optional item and variant prices to the wardrobe and Purchase Planner, with a shopping list subtotal and a count of missing prices.
+
 ## 1.3.0
 
 - Added a local Hue / Saturation editor with live preview, Colorize, and saving as a new image version.

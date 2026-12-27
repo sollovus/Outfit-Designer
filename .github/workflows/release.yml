@@ -1,0 +1,111 @@
+name: Desktop release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: win
+            arch: x64
+          - runner: macos-15
+            platform: mac
+            arch: arm64
+          - runner: macos-15-intel
+            platform: mac
+            arch: x64
+          - runner: ubuntu-24.04
+            platform: linux
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check version and install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
+          npm ci
+          npm ci --prefix packaging
+      - run: npm test
+      - run: npm run build
+      - name: Package desktop app
+        shell: bash
+        run: node packaging/node_modules/electron-builder/cli.js --config electron-builder.yml --${{ matrix.platform }} --${{ matrix.arch }} --publish never
+      - name: Verify Mac disk image and application signature
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil verify out/*.dmg
+          bundle=$(find out -maxdepth 2 -name 'Outfit Designer.app' -type d -print -quit)
+          codesign --verify --deep --strict "$bundle"
+          lipo -verify_arch "${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}" "$bundle/Contents/MacOS/Outfit Designer"
+      - name: Verify Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          dpkg-deb --info out/*.deb
+          chmod +x out/*.AppImage
+          out/*.AppImage --appimage-extract > /dev/null
+          test -x squashfs-root/AppRun
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            out/*.exe
+            out/*.dmg
+            out/*.deb
+            out/*.AppImage
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  release:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: installers
+          merge-multiple: true
+      - name: Verify and publish installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          files=(Outfit-Designer-"$tag"-{Windows-x64-Setup.exe,macOS-arm64.dmg,macOS-x64.dmg,Linux-x64.deb,Linux-x64.AppImage})
+          (cd installers && sha256sum "${files[@]}") > SHA256SUMS.txt
+          awk -v heading="## ${tag#v}" '/^## / { if (show) exit; show = ($0 == heading); next } show { print }' CHANGELOG.md > notes.md
+          test -s notes.md
+          sed -n '/^## Install Outfit Designer$/,/^## Run the app$/{ /^## Run the app$/d; /^Sign in to GitHub/d; p; }' README.md >> notes.md
+          if ! gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx true; then
+            gh release create "$tag" --verify-tag --draft --title "Outfit Designer $tag" --notes-file notes.md
+          fi
+          gh release upload "$tag" installers/* SHA256SUMS.txt --clobber
+          id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq '.assets[] | [.name, .digest] | @tsv' > remote.tsv
+          while read -r hash file; do
+            grep -Fxq "$file"$'\t'"sha256:$hash" remote.tsv
+          done < SHA256SUMS.txt
+          gh release edit "$tag" --draft=false --latest

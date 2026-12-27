@@ -1,0 +1,36 @@
+appId: com.sollovus.outfitdesigner
+productName: Outfit Designer
+directories:
+  output: out
+files:
+  - desktop/**/*
+  - dist/**/*
+  - package.json
+  - "!node_modules/**/*"
+npmRebuild: false
+win:
+  target: nsis
+  executableName: Outfit Designer
+  signAndEditExecutable: false
+  artifactName: Outfit-Designer-v${version}-Windows-x64-Setup.exe
+nsis:
+  oneClick: true
+  perMachine: false
+  runAfterFinish: false
+  createStartMenuShortcut: true
+  createDesktopShortcut: false
+  shortcutName: Outfit Designer
+mac:
+  target: dmg
+  identity: "-"
+  hardenedRuntime: false
+  category: public.app-category.lifestyle
+  artifactName: Outfit-Designer-v${version}-macOS-${arch}.dmg
+linux:
+  target:
+    - deb
+    - AppImage
+  executableName: outfit-designer
+  category: Graphics
+  maintainer: Outfit Designer <sollovus@users.noreply.github.com>
+  artifactName: Outfit-Designer-v${version}-Linux-x64.${ext}

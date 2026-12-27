@@ -49,6 +49,9 @@ function validate(kind, record) {
         (value === 'original' || (value === 'cutout' ? Boolean(record.cutout) :
           record.edits?.some(edit => edit?.id === value.slice(5)))))), 'Invalid front or back hair image.');
     ensure(record.colors === undefined || (typeof record.colors === 'string' && record.colors.length <= 240), 'Invalid item colors.');
+    ensure(record.price === undefined || (typeof record.price === 'string' &&
+      /^(?:[0-9]{1,9}(?:\.[0-9]{0,2})?|\.[0-9]{1,2})$/.test(record.price)),
+      'Enter a nonnegative price with up to two decimal places, or leave the price blank.');
     ensure(record.hairSplitMarkup === undefined || (assetPattern.test(record.hairSplitMarkup?.source) &&
       assetPattern.test(record.hairSplitMarkup?.file)), 'Invalid hair split annotation.');
     ensure(record.markups === undefined || (record.markups && typeof record.markups === 'object' &&

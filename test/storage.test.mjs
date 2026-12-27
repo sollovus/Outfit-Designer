@@ -19,9 +19,12 @@ test('reuses one wardrobe item across outfits and preserves both in a restored b
     const editSettings = { main: '#101010', trim: '#aa0022', notes: '- Keep the original seams.' };
     const item = {
       id: randomUUID(), name: 'Black gloves', status: 'Wishlist', category: 'Accessory',
-      store: '', url: '', original, cutout, edits: [edit], editSettings
+      store: '', url: '', original, cutout, edits: [edit], editSettings, price: '24.95'
     };
     const itemEntry = await saveRecord(root, 'item', item, null);
+    for (const price of ['-1', '2.345', 'abc']) {
+      await assert.rejects(saveRecord(root, 'item', { ...item, price }, itemEntry.revision), /nonnegative price/);
+    }
     const makeOutfit = (name, x) => ({
       name, id: randomUUID(),
       layers: [{ id: randomUUID(), itemId: item.id, x, y: 50, scale: 100, rotation: 0,
@@ -35,6 +38,7 @@ test('reuses one wardrobe item across outfits and preserves both in a restored b
     const library = await openLibrary(restored);
     assert.equal(library.item.length, 1);
     assert.deepEqual(library.item[0].record.editSettings, editSettings);
+    assert.equal(library.item[0].record.price, '24.95');
     assert.deepEqual(library.outfit.map(entry => entry.record.layers[0].x), [33, 69]);
     assert.deepEqual(library.outfit.map(entry => entry.record.layers[0].variant), ['cutout', 'edit:' + edit.id]);
     assert.deepEqual(await readFile(path.join(restored, 'Wardrobes', 'Images', original)), png);

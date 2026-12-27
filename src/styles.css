@@ -151,6 +151,10 @@ textarea { width: 100%; resize: vertical; }
 .rotate-handle { width: 25px; height: 25px; right: -22px; top: -22px; border-radius: 50%; cursor: crosshair; }
 .canvas-footer { margin-top: 9px; display: flex; justify-content: flex-end; }
 .shopping-results { padding-left: 0; list-style: none; }
+.purchase-planner { overflow-x: auto; }
+.purchase-planner .price { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.shopping-subtotal { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 12px 6px; }
+.shopping-subtotal strong { font-size: 18px; font-variant-numeric: tabular-nums; }
 .shopping-results li { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 5px; }
 .canvas-footer, .family-root { gap: 6px; }
 .family-root { display: flex; align-items: stretch; }

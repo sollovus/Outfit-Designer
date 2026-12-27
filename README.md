@@ -1,6 +1,16 @@
 # Outfit Designer
 
-Outfit Designer is a desktop workspace for organizing wardrobe photos, arranging outfits, and planning purchases. This is an initial development build.
+Outfit Designer is a desktop workspace for organizing wardrobe photos, arranging outfits, and planning purchases.
+
+## Install Outfit Designer
+
+Sign in to GitHub with an account that can access this repository. Open the [latest release](https://github.com/sollovus/Outfit-Designer/releases/latest) and choose a file under **Assets**.
+
+- **Windows x64** — Close Outfit Designer, run the Setup `.exe`, and open it from the Start menu.
+- **Mac** — Check **Apple menu → About This Mac**. Choose the `arm64` disk image for Apple silicon or `x64` for Intel. Open the `.dmg` and drag Outfit Designer into Applications. These builds use an ad hoc signature and lack Apple notarization. macOS may block the first launch.
+- **Linux x64** — Open the `.deb` in the software installer on Debian or Ubuntu. For the portable `.AppImage`, open file properties, allow execution as a program, then double-click the file.
+
+Choose your data folder on first launch. To move between computers, export a backup and restore it on the other computer.
 
 ## Run the app
 
@@ -11,6 +21,10 @@ Outfit Designer is a desktop workspace for organizing wardrobe photos, arranging
 5. In the app, choose the folder in which to create `Wardrobes` and `Outfits`. You can choose a folder inside Google Drive.
 
 Run `npm test` for automated tests or `npm run build` to type-check and build the desktop window's interface.
+
+## Release builds
+
+The release workflow runs on version tags such as `v1.4.0`. Each platform runs the tests and builds the app, then packages it with the tools pinned in `packaging/`. A final job checks the five downloads and their SHA-256 hashes before publishing the GitHub release.
 
 ## Try the first workflow
 
@@ -35,6 +49,8 @@ When an image request fails, the app shows the available reason and includes the
 Select an alternate image in **Image version** and click **Delete version** to remove it. The original and versions used by saved outfits are protected.
 
 ## Organize outfits and purchases
+
+Enter **Price (USD)** in the wardrobe and save the item. A new variant starts with the source price and can be priced independently. The Purchase Planner counts each shopping list entry once. The subtotal includes all priced entries, including purchased items still on the list. A dash means the price is missing.
 
 Use **File → Save** or **Ctrl+S** (**Command+S** on macOS) to save pending wardrobe drafts, the open outfit, and measurement changes together.
 

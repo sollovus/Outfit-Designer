@@ -7,6 +7,7 @@ export type Item = {
   categories?: string[];
   variantOf?: string;
   colors?: string;
+  price?: string;
   markups?: Record<string, string>;
   hair?: Partial<Record<HairPart, Variant>>;
   hairSplitMarkup?: { source: string; file: string };

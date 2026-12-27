@@ -16,11 +16,13 @@
 - [ ] Verify live fitting results on saved outfits using the bundled models and custom photo references.
 - [ ] Run live image-editing tests with an API project and verify garment fidelity on a representative set of retailer photos.
 - [ ] Verify the workflow on Windows, macOS and Linux, including Google Drive handoff and restoring an exported backup.
-- [ ] Set up GitHub Actions builds and platform packages.
+- [x] Set up GitHub Actions builds and platform packages.
+- [x] Track item prices and shopping list subtotals.
 
 ## Later
 
-- Wardrobe details for price, size, and material.
+- Wardrobe details for size and material.
+- Developer ID signing and notarization for macOS releases.
 - Collection views with outfit readiness, wardrobe alternatives, and shopping organized by store.
 - Optional hair and makeup references for the fitting room.
 - Evaluate 3D preview and export needs.

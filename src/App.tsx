@@ -16,6 +16,11 @@ import { layerCenter, minScale, maxScale, transformLayers, verticalScale, wrapDe
 import './styles.css';
 
 type ItemDraft = { record: Item; markups: MarkupDraft; revision: string };
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+function itemPrice(item: Item) {
+  return item.price === undefined ? '—' : dollars.format(Number(item.price));
+}
+
 type SelectionBox = { x: number; y: number; width: number; height: number };
 type Point = { x: number; y: number };
 type LockStroke = { pointer: number; original: Outfit; locked: boolean; last: Point; visited: Set<string> };
@@ -127,6 +132,8 @@ function App() {
   const categoryOptions = [...new Set([...categories, ...(library?.preferences.categories ?? []), ...items.flatMap(itemCategories)])].sort();
   const shoppingIds = library?.preferences.shopping ?? [];
   const shoppingItems = items.filter(item => shoppingIds.includes(item.id));
+  const subtotalCents = shoppingItems.reduce((sum, item) => sum + Math.round(Number(item.price ?? 0) * 100), 0);
+  const unpriced = shoppingItems.filter(item => item.price === undefined).length;
   const shoppingMatches = items.filter(item => !shoppingIds.includes(item.id) &&
     [item.name, item.store, ...itemCategories(item)].join(' ').toLowerCase().includes(shoppingSearch.trim().toLowerCase()));
   const usedIn = selected ? saved.filter(entry => entry.record.layers.some(layer => layer.itemId === selected.record.id)) : [];
@@ -468,6 +475,7 @@ function App() {
     const result = await desktop.save('item', {
       id, name, variantOf: parentId, category: item.category, categories: itemCategories(item),
       original, store: item.store || parent.store, url: item.url || parent.url, status: 'Wishlist', colors: variation.trim(),
+      price: item.price,
       ...(edits.length ? { hair, edits } : {})
     }, null);
     if ('conflict' in result) throw new Error('The variant was preserved in Conflicts.');
@@ -1090,10 +1098,11 @@ function App() {
               setSelectedPlans(event.target.checked ? [...selection, record.id] : selection.filter(id => id !== record.id));
             }} />{record.name}</label>)}
         </aside>
-        <section className="panel"><h2>Missing pieces</h2>
+        <section className="panel purchase-planner"><h2>Missing pieces</h2>
           {!plans.length ? <p className="muted">No missing items in the selected outfits.</p> : <table>
-            <thead><tr><th>Item</th><th>Colors</th><th>Store</th><th>Status</th><th>Outfits</th><th>Product link</th><th>Shopping list</th></tr></thead>
+            <thead><tr><th>Item</th><th>Colors</th><th>Store</th><th>Status</th><th>Outfits</th><th className="price">Price</th><th>Product link</th><th>Shopping list</th></tr></thead>
             <tbody>{plans.map(({ item, outfits }) => <tr key={item.id}><td>{item.name}</td><td>{item.colors?.trim() || '—'}</td><td>{item.store || '—'}</td><td>{item.status}</td><td>{outfits}</td>
+              <td className="price">{itemPrice(item)}</td>
               <td><ProductLink item={item} open={url => void perform(() => desktop.openProductLink(url))} /></td>
               <td><button disabled={shoppingIds.includes(item.id)} onClick={() => void perform(() =>
                 savePreferences({ shopping: [...shoppingIds, item.id] }))}>{shoppingIds.includes(item.id) ? 'Added' : 'Add'}</button></td>
@@ -1102,18 +1111,23 @@ function App() {
           <h2>Shopping list</h2>
           <label>Search items and variants<input type="search" value={shoppingSearch} onChange={event => setShoppingSearch(event.target.value)} /></label>
           {shoppingSearch.trim() && <ul className="shopping-results">{shoppingMatches.map(item =>
-            <li key={item.id}><span>{item.name} · {item.status}</span><button onClick={() => void perform(() =>
+            <li key={item.id}><span>{item.name} · {item.status} · {itemPrice(item)}</span><button onClick={() => void perform(() =>
               savePreferences({ shopping: [...shoppingIds, item.id] }))}>Add</button></li>
           )}{!shoppingMatches.length && <li>No matching items.</li>}</ul>}
           {!!shoppingItems.length && <table>
-            <thead><tr><th>Item</th><th>Colors</th><th>Status</th><th>Product link</th><th /></tr></thead>
+            <thead><tr><th>Item</th><th>Colors</th><th>Status</th><th className="price">Price</th><th>Product link</th><th /></tr></thead>
             <tbody>{shoppingItems.map(item => <tr key={item.id}>
               <td>{item.name}</td><td>{item.colors?.trim() || '—'}</td><td>{item.status}</td>
+              <td className="price">{itemPrice(item)}</td>
               <td><ProductLink item={item} open={url => void perform(() => desktop.openProductLink(url))} /></td>
               <td><button onClick={() => void perform(() =>
                 savePreferences({ shopping: shoppingIds.filter(id => id !== item.id) }))}>Remove</button></td>
             </tr>)}</tbody>
           </table>}
+          <div className="shopping-subtotal" role="status">
+            <span>Subtotal{unpriced > 0 && <small className="muted"> · {unpriced} {unpriced === 1 ? 'item has' : 'items have'} no price</small>}</span>
+            <strong>{dollars.format(subtotalCents / 100)}</strong>
+          </div>
           <button className="primary" disabled={!shoppingItems.some(item => item.status !== 'Purchased')}
             onClick={() => void perform(markPurchased)}>Mark as purchased</button>
         </section>
@@ -1284,6 +1298,9 @@ function ItemEditor({ entry, draft: working, change, root, busy, save, deleteVer
       </div>
       <label>Colors<input value={draft.colors ?? ''} maxLength={240} placeholder="Black, red trim"
         onChange={event => update('colors', event.target.value)} /></label>
+      <label>Price (USD)<input type="text" inputMode="decimal" placeholder="49.99" value={draft.price ?? ''}
+        pattern="[0-9]{1,9}([.][0-9]{0,2})?|[.][0-9]{1,2}" title="Enter a price like 49.99 or leave it blank."
+        onChange={event => update('price', event.target.value.trim().replace(',', '.') || undefined)} /></label>
       <label>Product link<input type="url" value={draft.url} onChange={event => update('url', event.target.value)} /></label>
       <div className="actions">
         <button className="primary" type="submit" disabled={busy || !draft.name.trim()}>Save item</button>

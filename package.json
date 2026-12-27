@@ -1,6 +1,8 @@
 {
   "name": "outfit-designer",
-  "version": "1.3.0",
+  "version": "1.4.0",
+  "description": "A desktop wardrobe, outfit designer, and virtual fitting room.",
+  "homepage": "https://github.com/sollovus/Outfit-Designer",
   "private": true,
   "type": "module",
   "main": "desktop/main.mjs",
